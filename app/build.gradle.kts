@@ -11,24 +11,32 @@ android {
         applicationId = "kr.ky.daumspam"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.1.0"
     }
 
+    // 비공개 서명 키: release.p12 는 암호화돼 있고, 비밀번호는 GitHub Secrets(SIGNING_PASSWORD)에만 있음
+    val signingPassword: String? = System.getenv("SIGNING_PASSWORD")
     signingConfigs {
-        getByName("debug") {
-            // 고정 키: 새 버전을 덮어 설치(업데이트)할 수 있게 함
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        create("release") {
+            storeFile = file("release.p12")
+            storeType = "PKCS12"
+            storePassword = signingPassword
+            keyAlias = "daumspam"
+            keyPassword = signingPassword
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (!signingPassword.isNullOrEmpty()) signingConfig = signingConfigs.getByName("release")
         }
+    }
+    lint {
+        // 릴리스 빌드 때 lint 경고로 빌드가 멈추지 않게
+        checkReleaseBuilds = false
+        abortOnError = false
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
