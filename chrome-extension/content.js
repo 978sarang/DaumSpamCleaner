@@ -1,0 +1,591 @@
+// Daum 메일 스팸 정리 — content script (mail.daum.net)
+(() => {
+  if (window.__DSC_LOADED) return;
+  window.__DSC_LOADED = true;
+
+  const API = "https://cmail.daum.net";
+  const DEF = window.DSC_DEFAULT_RULES;
+  const STORE_KEY = "dsc_rules_v1";
+
+  // ---------- 저장소 ----------
+  const store = {
+    get: (k) => new Promise((r) => chrome.storage.local.get(k, (v) => r(v[k]))),
+    set: (k, v) => new Promise((r) => chrome.storage.local.set({ [k]: v }, r)),
+  };
+  // 사용자가 바꾼 부분(추가/삭제)만 저장 → 업데이트로 늘어난 기본 규칙도 계속 적용됨
+  const LIST_KEYS = ["protectDomains", "protectNameWords", "blockDomains", "blockAddresses",
+    "allowAddresses", "allowDomains", "subjectPatterns"];
+  async function loadRules() {
+    const saved = (await store.get(STORE_KEY)) || {};
+    const R = JSON.parse(JSON.stringify(DEF));
+    for (const k of LIST_KEYS) {
+      let add = [], rm = [];
+      if (saved.add || saved.rm) { add = saved.add?.[k] || []; rm = saved.rm?.[k] || []; }
+      else if (Array.isArray(saved[k])) add = saved[k];          // 예전 저장 형식
+      const rmSet = new Set(rm);
+      R[k] = [...new Set([...DEF[k].filter((x) => !rmSet.has(x)), ...add])];
+    }
+    if (typeof saved.senderNamePattern === "string" && saved.add) R.senderNamePattern = saved.senderNamePattern;
+    return R;
+  }
+  async function saveRules(R) {
+    const out = { add: {}, rm: {} };
+    for (const k of LIST_KEYS) {
+      const d = new Set(DEF[k]), r = new Set(R[k]);
+      out.add[k] = R[k].filter((x) => !d.has(x));
+      out.rm[k] = DEF[k].filter((x) => !r.has(x));
+    }
+    if (R.senderNamePattern !== DEF.senderNamePattern) out.senderNamePattern = R.senderNamePattern;
+    await store.set(STORE_KEY, out);
+  }
+
+  // ---------- API ----------
+  async function apiGet(path) {
+    const r = await fetch(API + path, { credentials: "include" });
+    if (!r.ok) throw new Error(`메일 목록을 불러오지 못했습니다 (${r.status})`);
+    return r.json();
+  }
+  async function listFolder(folderId, max, onProgress) {
+    const out = [];
+    for (let off = 0; off < max; off += 100) {
+      const lim = Math.min(100, max - off);
+      const j = await apiGet(`/v2/mails?offset=${off}&limit=${lim}&folderId=${folderId}`);
+      const ms = j.mails || [];
+      out.push(...ms);
+      onProgress && onProgress(out.length);
+      if (ms.length < lim) break;
+    }
+    return out;
+  }
+  async function moveToTrash(ids) {
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50);
+      const payload = { mailIds: JSON.stringify(chunk), moveToFolderId: "TRASH" };
+      let r = await fetch(API + "/v2/mails/modify", {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(payload),
+      });
+      if (!r.ok) {
+        r = await fetch(API + "/v2/mails/modify", {
+          method: "POST", credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      }
+      if (!r.ok) throw new Error(`휴지통 이동 실패 (HTTP ${r.status})`);
+    }
+  }
+
+  // ---------- 판정 ----------
+  const lc = (s) => (s || "").toLowerCase().trim();
+  const domainOf = (a) => lc(a).split("@")[1] || "";
+  const domMatch = (d, list) => list.some((x) => { x = lc(x); return x && (d === x || d.endsWith("." + x)); });
+  const rootDomain = (d) => {
+    const p = d.split(".");
+    const two = ["co.kr", "or.kr", "ac.kr", "go.kr", "ne.kr", "re.kr", "co.uk", "ac.uk", "co.jp", "com.au", "com.cn"];
+    const last2 = p.slice(-2).join(".");
+    return two.includes(last2) ? p.slice(-3).join(".") : last2;
+  };
+  // 한글 사람 이름: "홍길동", "홍 길동", "남궁 민수" (2~5자, 공백 최대 1개)
+  const isKoreanName = (n) => {
+    const s = (n || "").replace(/["'“”]/g, "").trim();
+    return /^[가-힣]{1,2}\s?[가-힣]{1,3}$/.test(s) && s.replace(/\s/g, "").length >= 2 && s.replace(/\s/g, "").length <= 5;
+  };
+  const EMOJI = /[\p{Extended_Pictographic}☀-➿■-◿]/u;
+
+  function makeClassifier(R, learned, sentTo) {
+    const subjRes = R.subjectPatterns.filter(Boolean).map((p) => { try { return new RegExp(p, "i"); } catch { return null; } }).filter(Boolean);
+    const nameRe = (() => { try { return new RegExp(R.senderNamePattern, "i"); } catch { return null; } })();
+    const blockAddr = new Set([...R.blockAddresses, ...learned.addrs].map(lc));
+    const allowAddr = new Set(R.allowAddresses.map(lc));
+    const blockDom = [...R.blockDomains, ...learned.domains];
+
+    const adSubject = (s) => {
+      if (subjRes.some((re) => re.test(s))) return "광고성 제목";
+      if (EMOJI.test(s)) return "제목에 이모지/기호";
+      return null;
+    };
+
+    return (m) => {
+      const name = m.from?.name || "";
+      const addr = lc(m.from?.addr);
+      const dom = domainOf(addr);
+      const subj = m.subject || "";
+      const tld = dom.split(".").pop();
+
+      if (allowAddr.has(addr) || domMatch(dom, R.allowDomains)) return { cat: "clean" };
+      if (domMatch(dom, R.protectDomains) || R.protectNameWords.some((w) => w && name.includes(w)))
+        return { cat: "hold", why: "서울대·병원·관공서 → 보류" };
+      if (blockAddr.has(addr)) return { cat: "spam", why: "스팸 주소와 일치" };
+
+      if (isKoreanName(name)) {
+        if (sentTo.has(addr)) return { cat: "clean" }; // 내가 메일을 보낸 적 있는 사람
+        const ad = adSubject(subj);
+        if (ad) return { cat: "spam", why: `한글 이름 + ${ad}` };
+        const hint = domMatch(dom, blockDom) ? " (스팸 도메인)" : "";
+        return { cat: "ask", why: "한글 이름, 광고 아님" + hint };
+      }
+
+      if (domMatch(dom, blockDom)) return { cat: "spam", why: "스팸 도메인 (" + rootDomain(dom) + ")" };
+      // 2글자 국가 도메인(.tw, .hk 등)은 정상으로 보고, 처음 보는 3글자 TLD(.zpq, .pih 등)만 스팸 신호
+      if (tld && tld.length === 3 && !R.knownTlds.includes(tld) && !R.suspiciousTlds.includes(tld))
+        return { cat: "spam", why: "이상한 도메인 (." + tld + ")" };
+      if (R.suspiciousTlds.includes(tld)) return { cat: "spam", why: "의심 도메인 (." + tld + ")" };
+      if (nameRe && nameRe.test(name)) return { cat: "spam", why: "보낸 사람 이름 패턴" };
+      const ad = adSubject(subj);
+      if (ad && ad !== "제목에 이모지/기호" && !sentTo.has(addr)) return { cat: "spam", why: ad };
+      return { cat: "clean" };
+    };
+  }
+
+  // 스팸메일함에서 주소/도메인 학습 (보호 도메인·공용메일은 도메인 학습 제외)
+  function learnFromSpam(spamMails, R) {
+    const addrs = new Set(), domains = new Set();
+    for (const m of spamMails) {
+      const a = lc(m.from?.addr), d = domainOf(a);
+      if (!a || domMatch(d, R.protectDomains) || domMatch(d, R.allowDomains)) continue;
+      addrs.add(a);
+      if (!domMatch(d, R.freeMailDomains) && !domMatch(d, R.addressOnlyDomains)) domains.add(rootDomain(d));
+    }
+    return { addrs: [...addrs], domains: [...domains] };
+  }
+
+  // ---------- 공통: 검사 ----------
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  // 확장프로그램을 다시 로드/업데이트하면 열려 있던 탭의 이전 코드는 더 이상 작동할 수 없음
+  const isDead = (e) => /context invalidated/i.test(e?.message || "") || !chrome.runtime?.id;
+  let timer = null;
+  function showReload() {
+    if (timer) { clearInterval(timer); timer = null; }
+    try {
+      fab.innerHTML = '🧹 스팸 정리 <span class="dsc-badge">새로고침 필요</span>';
+      fab.title = "확장프로그램이 업데이트되었습니다. 이 탭을 새로고침(F5)해 주세요.";
+      status("⚠️ 확장프로그램이 다시 로드되었습니다. 이 탭을 새로고침(F5)해 주세요.");
+    } catch {}
+  }
+  const errMsg = (e) => isDead(e) ? (showReload(), "확장프로그램이 다시 로드되었습니다. 이 탭을 새로고침(F5)해 주세요.")
+    : esc(e.message) + " — 다음 메일에 로그인돼 있는지 확인해 주세요.";
+  const INTERVAL_MIN = 3;            // 자동 정리 간격(분)
+  const AUTO_DAYS = 14;              // 자동 정리는 최근 2주 안에 받은 메일만
+  const CTX_TTL = 6 * 3600 * 1000;   // 스팸메일함·보낸메일함 학습 갱신 주기(6시간)
+  const TAB_ID = Math.random().toString(36).slice(2);
+  let state = { rows: [], R: null, choice: {}, busy: false };
+
+  // ---------- 계정별 진행 상태 (검사한 메일 기억) ----------
+  let acct = null;
+  async function getAccount() {
+    if (acct) return acct;
+    try {
+      const j = await apiGet("/v3/users/profile");
+      const s = JSON.stringify(j);
+      const m = s.match(/[\w.+-]+@(daum\.net|hanmail\.net|kakao\.com)/i);
+      acct = m ? m[0].toLowerCase() : "h" + [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 0);
+    } catch { acct = "default"; }
+    return acct;
+  }
+  const SKEY = async () => "dsc_acct_" + (await getAccount());
+  async function getSt() { return (await store.get(await SKEY())) || {}; }
+  async function setSt(st) { await store.set(await SKEY(), st); }
+  const pad = (n) => String(n).padStart(2, "0");
+  const toT = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const cutoffT = () => toT(new Date(Date.now() - AUTO_DAYS * 86400000));
+  const fmtT = (t) => t ? `${t.slice(0, 4)}.${t.slice(4, 6)}.${t.slice(6, 8)} ${t.slice(8, 10)}:${t.slice(10, 12)}` : "";
+
+  // 스팸메일함·보낸메일함 학습 결과도 저장해서 새로고침해도 다시 읽지 않음
+  async function getContext(force, say) {
+    const R = await loadRules();
+    const st = await getSt();
+    if (!force && st.ctx && Date.now() - st.ctx.t < CTX_TTL)
+      return { R, learned: st.ctx.learned, sentTo: new Set(st.ctx.sentTo) };
+    say && say("스팸메일함에서 규칙 학습 중…");
+    const learned = learnFromSpam(await listFolder("SPAM", 2000), R);
+    say && say("보낸메일함에서 내가 메일을 보낸 주소 확인 중…");
+    const sentTo = new Set();
+    for (const m of await listFolder("SENT", 2000))
+      (Array.isArray(m.to) ? m.to : [m.to]).forEach((t) => t?.addr && sentTo.add(lc(t.addr)));
+    const st2 = await getSt();
+    st2.ctx = { t: Date.now(), learned, sentTo: [...sentTo] };
+    await setSt(st2);
+    return { R, learned, sentTo };
+  }
+
+  // 새로 온 메일: 마지막으로 확인한 메일 이후 + 최근 2주 안에 받은 것만
+  async function fetchNew(st) {
+    const cut = cutoffT();
+    const floor = st.newest && st.newest > cut ? st.newest : cut;
+    const out = [];
+    let scanned = 0;
+    for (let off = 0; off < 5000; off += 100) {
+      const ms = (await apiGet(`/v2/mails?offset=${off}&limit=100&folderId=ALL`)).mails || [];
+      let reached = false;
+      for (const m of ms) {
+        scanned++;
+        if ((m.recvTime || "") > floor) out.push(m); else reached = true;
+      }
+      if (reached || ms.length < 100) return { mails: out, offEnd: scanned };
+    }
+    return { mails: out, offEnd: scanned };
+  }
+
+  // 이전 메일: 지난번에 검사한 가장 오래된 메일 다음부터 n건
+  async function fetchOlder(st, n, say) {
+    const out = [];
+    const oldest = st.oldest || "99999999999999";
+    let off = Math.max(0, (st.oldestOff || 0) - 300);
+    if (off > 0) {
+      const first = ((await apiGet(`/v2/mails?offset=${off}&limit=1&folderId=ALL`)).mails || [])[0];
+      if (!first || (first.recvTime || "") < oldest) off = 0;   // 위치가 바뀌었으면 처음부터 찾기
+    }
+    let lastIdx = off, end = false;
+    while (out.length < n) {
+      const ms = (await apiGet(`/v2/mails?offset=${off}&limit=100&folderId=ALL`)).mails || [];
+      for (let i = 0; i < ms.length && out.length < n; i++) {
+        if ((ms[i].recvTime || "") < oldest) { out.push(ms[i]); lastIdx = off + i + 1; }
+      }
+      say && say(`이전 메일 불러오는 중… ${out.length}/${n}건`);
+      if (ms.length < 100) { end = out.length < n || ms.length === 0; break; }
+      off += 100;
+    }
+    return { mails: out, lastIdx, end };
+  }
+
+  // 분류: 이미 검사한 메일(ID 기억)은 건너뜀
+  async function classify(mails, say) {
+    const c = await getContext(false, say);
+    const st = await getSt();
+    const seen = new Set(st.seen || []);
+    const cls = makeClassifier(c.R, c.learned, c.sentTo);
+    const rows = [];
+    let fresh = 0;
+    for (const m of mails) {
+      if (seen.has(m.id)) continue;
+      fresh++;
+      if (m.folderId === "TRASH" || m.folderId === "SPAM") continue;
+      const k = cls(m);
+      if (k.cat !== "clean") rows.push({ m, cat: k.cat, why: k.why, sel: k.cat === "spam" });
+    }
+    return { rows, fresh, learned: c.learned };
+  }
+
+  async function markSeen(mails, patch) {
+    const st = await getSt();
+    const seen = st.seen || [];
+    for (const m of mails) seen.push(m.id);
+    st.seen = [...new Set(seen)].slice(-30000);
+    const times = mails.map((m) => m.recvTime || "").filter(Boolean).sort();
+    if (times.length) {
+      if (!st.newest || times[times.length - 1] > st.newest) st.newest = times[times.length - 1];
+      if (!st.oldest || times[0] < st.oldest) st.oldest = times[0];
+    }
+    Object.assign(st, patch || {});
+    await setSt(st);
+    return st;
+  }
+
+  const slim = (m) => ({ id: m.id, subject: m.subject, from: { name: m.from?.name, addr: m.from?.addr }, recvTime: m.recvTime });
+  async function addLog(rows, how) {
+    const log = (await store.get("dsc_log")) || [];
+    const t = Date.now();
+    for (const r of rows) log.unshift({ t, how, why: r.why, m: slim(r.m) });
+    await store.set("dsc_log", log.slice(0, 500));
+  }
+  async function addPending(rows) {
+    const p = (await store.get("dsc_pending")) || [];
+    const have = new Set(p.map((x) => x.m.id));
+    for (const r of rows) if (!have.has(r.m.id)) p.push({ cat: r.cat, why: r.why, m: slim(r.m) });
+    await store.set("dsc_pending", p);
+  }
+
+  // 스팸은 휴지통으로, 확인 필요·보류는 대기 목록으로
+  async function process(mails, how, say) {
+    const { rows, fresh, learned } = await classify(mails, say);
+    const spam = rows.filter((r) => r.cat === "spam");
+    if (spam.length) {
+      say && say(`휴지통으로 옮기는 중… (${spam.length}건)`);
+      await moveToTrash(spam.map((r) => r.m.id));
+      await addLog(spam, how);
+    }
+    await addPending(rows.filter((r) => r.cat !== "spam"));
+    return { fresh, spam: spam.length, ask: rows.filter((r) => r.cat === "ask").length, hold: rows.filter((r) => r.cat === "hold").length, learned };
+  }
+
+  // ---------- 자동 정리 (3분마다, 새 메일만) ----------
+  async function autoEnabled() { const v = await store.get("dsc_auto"); return v !== false; }
+
+  async function takeLock() {
+    // 다음 메일 탭이 여러 개 열려 있어도 한 탭에서만 실행
+    const l = await store.get("dsc_lock");
+    if (l && l.id !== TAB_ID && Date.now() - l.t < (INTERVAL_MIN * 60 - 20) * 1000) return false;
+    await store.set("dsc_lock", { id: TAB_ID, t: Date.now() });
+    return true;
+  }
+
+  async function runAuto() {
+    if (isDead()) return showReload();
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      if (!(await autoEnabled())) return;
+      if (!(await takeLock())) return;
+      const st = await getSt();
+      const { mails, offEnd } = await fetchNew(st);
+      const r = mails.length ? await process(mails, "자동") : { fresh: 0, spam: 0 };
+      // 휴지통 이동이 끝난 뒤에만 '검사함'으로 기록 → 실패하면 다음 번에 다시 시도
+      if (mails.length) await markSeen(mails, st.oldest ? null : { oldestOff: offEnd });
+      await store.set("dsc_last", { t: Date.now(), moved: r.spam, fresh: r.fresh });
+      refreshFab();
+      if (panel.classList.contains("open")) loadPendingIntoPanel();
+    } catch (e) {
+      if (isDead(e)) return showReload();
+      await store.set("dsc_last", { t: Date.now(), error: e.message });
+      refreshFab();
+    } finally { state.busy = false; }
+  }
+
+  // ---------- UI ----------
+  const fab = document.createElement("button");
+  fab.id = "dsc-fab";
+  fab.textContent = "🧹 스팸 정리";
+  document.body.appendChild(fab);
+
+  async function refreshFab() {
+    const p = (await store.get("dsc_pending")) || [];
+    const ask = p.filter((x) => x.cat === "ask").length, hold = p.filter((x) => x.cat === "hold").length;
+    const on = await autoEnabled();
+    fab.innerHTML = `🧹 스팸 정리${on ? ' <span class="dsc-on">자동</span>' : ""}${ask + hold ? ` <span class="dsc-badge">${ask + hold}</span>` : ""}`;
+    const last = await store.get("dsc_last");
+    fab.title = last ? (last.error ? `마지막 자동 정리 오류: ${last.error}` :
+      `마지막 자동 정리 ${new Date(last.t).toLocaleTimeString()} · 휴지통 ${last.moved}건 · 확인 필요 ${ask} · 보류 ${hold}`) : "";
+  }
+
+  const panel = document.createElement("div");
+  panel.id = "dsc-panel";
+  panel.innerHTML = `
+    <div class="dsc-head">
+      <b>다음 메일 스팸 정리</b> <small class="dsc-ver">v${esc(chrome.runtime?.getManifest?.().version || "")}</small>
+      <label class="dsc-auto"><input type="checkbox" id="dsc-autochk"> ${INTERVAL_MIN}분마다 자동 정리</label>
+      <span class="dsc-sp"></span>
+      <label title="자동 정리가 하지 않는 2주 이전 메일을, 지난번에 멈춘 곳부터 이어서 검사합니다">이전 메일 <select id="dsc-max"><option>300</option><option selected>1000</option><option>3000</option><option>10000</option></select>건</label>
+      <button id="dsc-scan" class="dsc-pri">이어서 검사</button>
+      <button id="dsc-rules">규칙 관리</button>
+      <button id="dsc-close">✕</button>
+    </div>
+    <div id="dsc-status"></div>
+    <div class="dsc-tabs"></div>
+    <div id="dsc-list"></div>
+    <div class="dsc-foot">
+      <span id="dsc-sel"></span>
+      <span>
+        <button id="dsc-hide" hidden>선택 안 한 메일 목록에서 숨기기</button>
+        <button id="dsc-trash" class="dsc-danger" disabled>선택한 메일 휴지통으로 이동</button>
+      </span>
+    </div>
+    <div id="dsc-rulebox" hidden></div>`;
+  document.body.appendChild(panel);
+  const $ = (s) => panel.querySelector(s);
+  const status = (t) => ($("#dsc-status").innerHTML = t);
+
+  fab.onclick = async () => {
+    if (isDead()) { showReload(); panel.classList.add("open"); return; }
+    panel.classList.toggle("open");
+    if (panel.classList.contains("open")) {
+      $("#dsc-autochk").checked = await autoEnabled();
+      loadPendingIntoPanel();
+    }
+  };
+  $("#dsc-close").onclick = () => panel.classList.remove("open");
+  $("#dsc-autochk").onchange = async (e) => { await store.set("dsc_auto", e.target.checked); refreshFab(); };
+
+  async function loadPendingIntoPanel(msg) {
+    const p = (await store.get("dsc_pending")) || [];
+    const keepSel = new Map(state.rows.map((r) => [r.m.id, r.sel]));
+    state.rows = p.map((x) => ({ m: x.m, cat: x.cat, why: x.why, sel: keepSel.has(x.m.id) ? keepSel.get(x.m.id) : x.cat === "spam" }));
+    const last = await store.get("dsc_last");
+    const st = await getSt();
+    const range = st.oldest ? `검사한 구간: ${fmtT(st.oldest)} ~ ${fmtT(st.newest)}` : "아직 검사한 메일 없음";
+    const auto = last ? (last.error ? `⚠️ 마지막 자동 정리 오류: ${esc(last.error)}` :
+      `마지막 자동 정리 ${new Date(last.t).toLocaleTimeString()} — 새 메일 ${last.fresh ?? 0}건 확인, 휴지통 ${last.moved}건`) :
+      `${INTERVAL_MIN}분마다 최근 ${AUTO_DAYS}일 안에 온 새 메일만 정리합니다. 첫 실행을 기다리는 중…`;
+    status((msg ? msg + "<br>" : "") + auto + ` <small>· ${range}${st.end ? " (마지막 메일까지 완료)" : ""}</small>`);
+    if (!state.rows.some((r) => r.cat === curTab) && curTab !== "log")
+      curTab = ["spam", "ask", "hold"].find((c) => state.rows.some((r) => r.cat === c)) || curTab;
+    render();
+  }
+
+  const CATS = [
+    ["spam", "스팸", "이전 메일 검사에서 찾은 스팸 — 체크된 메일만 휴지통으로 옮깁니다 (자동 정리로 찾은 스팸은 이미 휴지통에 있음)"],
+    ["ask", "확인 필요", "한글 이름 발신자 중 광고가 아닌 메일 — 스팸/정상을 골라 주세요"],
+    ["hold", "보류", "서울대·분당서울대병원·관공서 — 기본은 지우지 않음"],
+    ["log", "처리 기록", "휴지통으로 옮긴 메일 (최근 500건) — 잘못 옮겨진 메일은 휴지통에서 복구하세요"],
+  ];
+  let curTab = "ask";
+
+  async function render() {
+    const cnt = (c) => state.rows.filter((r) => r.cat === c).length;
+    $(".dsc-tabs").innerHTML = CATS.map(([k, t]) =>
+      `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${t}${k !== "log" ? ` <i>${cnt(k)}</i>` : ""}</button>`).join("");
+    $(".dsc-tabs").querySelectorAll("button").forEach((b) => (b.onclick = () => { curTab = b.dataset.tab; render(); }));
+    $("#dsc-hide").hidden = curTab === "log" || curTab === "ask" || !cnt(curTab);
+
+    const desc = CATS.find((c) => c[0] === curTab)[2];
+    if (curTab === "log") {
+      const log = (await store.get("dsc_log")) || [];
+      $("#dsc-list").innerHTML = `<div class="dsc-desc">${desc}</div>` + (log.length ? log.map((x) =>
+        `<div class="dsc-row"><span class="dsc-when">${new Date(x.t).toLocaleString()}<small>${esc(x.how)}</small></span>
+         <span class="dsc-from">${esc(x.m.from?.name || x.m.from?.addr)}<small>${esc(x.m.from?.addr)}</small></span>
+         <span class="dsc-subj">${esc(x.m.subject)}</span><span class="dsc-why">${esc(x.why)}</span></div>`).join("") : `<div class="dsc-empty">없음</div>`);
+      updateSel();
+      return;
+    }
+
+    const rows = state.rows.filter((r) => r.cat === curTab);
+    $("#dsc-list").innerHTML = `<div class="dsc-desc">${desc}${curTab !== "ask" ? ` · <a href="#" id="dsc-all">전체 선택</a> / <a href="#" id="dsc-none">전체 해제</a>` : ""}</div>` +
+      (rows.length ? rows.map((r) => {
+        const m = r.m;
+        const ctl = curTab === "ask"
+          ? `<span class="dsc-ask"><button data-a="spam" class="${state.choice[m.id] === "spam" ? "on" : ""}">스팸</button><button data-a="ok" class="${state.choice[m.id] === "ok" ? "on" : ""}">정상</button></span>`
+          : `<input type="checkbox" ${r.sel ? "checked" : ""}>`;
+        return `<div class="dsc-row" data-id="${esc(m.id)}">${ctl}
+          <span class="dsc-from" title="${esc(m.from?.addr)}">${esc(m.from?.name || m.from?.addr)}<small>${esc(m.from?.addr)}</small></span>
+          <span class="dsc-subj">${esc(m.subject)}</span>
+          <span class="dsc-why">${esc(r.why)}</span></div>`;
+      }).join("") : `<div class="dsc-empty">없음</div>`);
+
+    $("#dsc-list").querySelectorAll(".dsc-row").forEach((el) => {
+      const r = state.rows.find((x) => x.m.id === el.dataset.id);
+      const cb = el.querySelector("input");
+      if (cb) cb.onchange = () => { r.sel = cb.checked; updateSel(); };
+      el.querySelectorAll(".dsc-ask button").forEach((b) => (b.onclick = async () => {
+        state.choice[r.m.id] = b.dataset.a; r.sel = b.dataset.a === "spam";
+        await rememberChoice(r.m, b.dataset.a);
+        if (b.dataset.a === "ok") { state.rows = state.rows.filter((x) => x !== r); await dropPending([r.m.id]); }
+        render();
+      }));
+    });
+    const all = $("#dsc-all"), none = $("#dsc-none");
+    if (all) all.onclick = (e) => { e.preventDefault(); rows.forEach((r) => (r.sel = true)); render(); };
+    if (none) none.onclick = (e) => { e.preventDefault(); rows.forEach((r) => (r.sel = false)); render(); };
+    updateSel();
+  }
+
+  // '확인 필요'에서 고른 결과를 바로 규칙에 저장 → 다음부터 다시 묻지 않음
+  async function rememberChoice(m, a) {
+    const R = await loadRules(), addr = lc(m.from?.addr);
+    R.blockAddresses = R.blockAddresses.filter((x) => lc(x) !== addr);
+    R.allowAddresses = R.allowAddresses.filter((x) => lc(x) !== addr);
+    (a === "spam" ? R.blockAddresses : R.allowAddresses).push(addr);
+    await saveRules(R);
+  }
+  async function dropPending(ids) {
+    const s = new Set(ids);
+    await store.set("dsc_pending", ((await store.get("dsc_pending")) || []).filter((x) => !s.has(x.m.id)));
+    refreshFab();
+  }
+  function updateSel() {
+    const n = state.rows.filter((r) => r.sel).length;
+    const pending = state.rows.filter((r) => r.cat === "ask" && !state.choice[r.m.id]).length;
+    $("#dsc-sel").textContent = `선택 ${n}건` + (pending ? ` · 확인 필요 ${pending}건 미선택(그대로 둠)` : "");
+    $("#dsc-trash").disabled = n === 0;
+  }
+
+  // 이전 메일(2주 이전 포함): 지난번에 멈춘 곳부터 이어서 검사 → 목록으로 보여주고 직접 확인 후 이동
+  $("#dsc-scan").onclick = async () => {
+    const btn = $("#dsc-scan");
+    if (state.busy) { status("자동 정리가 실행 중입니다. 잠시 후 다시 눌러 주세요."); return; }
+    btn.disabled = true; state.busy = true;
+    try {
+      const st = await getSt();
+      if (st.end) { loadPendingIntoPanel("이미 가장 오래된 메일까지 검사를 마쳤습니다."); return; }
+      const n = +$("#dsc-max").value;
+      const { mails, lastIdx, end } = await fetchOlder(st, n, status);
+      const { rows, fresh } = await classify(mails, status);
+      await addPending(rows);                      // 스팸도 바로 지우지 않고 목록에 올림
+      await markSeen(mails, { oldestOff: lastIdx, end });
+      const c = (k) => rows.filter((r) => r.cat === k).length;
+      curTab = c("spam") ? "spam" : curTab;
+      await loadPendingIntoPanel(`✅ 이전 메일 ${mails.length}건 검사 (새로 확인 ${fresh}건): 스팸 ${c("spam")}건, 확인 필요 ${c("ask")}건, 보류 ${c("hold")}건` +
+        (end ? " — 가장 오래된 메일까지 끝났습니다." : " — 다시 누르면 그다음부터 이어서 검사합니다."));
+    } catch (e) {
+      status("⚠️ " + errMsg(e));
+    } finally { btn.disabled = false; state.busy = false; }
+  };
+
+  $("#dsc-hide").onclick = async () => {
+    const ids = state.rows.filter((r) => r.cat === curTab && !r.sel).map((r) => r.m.id);
+    state.rows = state.rows.filter((r) => !ids.includes(r.m.id));
+    await dropPending(ids);
+    render();
+  };
+
+  $("#dsc-trash").onclick = async () => {
+    const sel = state.rows.filter((r) => r.sel);
+    if (!sel.length) return;
+    const held = sel.filter((r) => r.cat === "hold").length;
+    if (!confirm(`${sel.length}건을 휴지통으로 옮깁니다.${held ? `\n(보류 메일 ${held}건 포함)` : ""}\n휴지통에서 복구할 수 있습니다. 진행할까요?`)) return;
+    $("#dsc-trash").disabled = true;
+    try {
+      status(`휴지통으로 옮기는 중… (${sel.length}건)`);
+      await moveToTrash(sel.map((r) => r.m.id));
+      await addLog(sel, "직접");
+      state.rows = state.rows.filter((r) => !r.sel);
+      await dropPending(sel.map((r) => r.m.id));
+      status(`✅ ${sel.length}건을 휴지통으로 옮겼습니다. 메일 목록을 새로고침하면 반영됩니다.`);
+      render();
+    } catch (e) {
+      status("⚠️ " + (isDead(e) ? errMsg(e) : esc(e.message) + " — 이 메시지를 알려주시면 고치겠습니다."));
+      updateSel();
+    }
+  };
+
+  // 탭을 닫거나 새로고침하면 실행 권한을 놓아줌 → 다른/새 탭이 바로 이어받음
+  window.addEventListener("pagehide", () => {
+    try { chrome.storage.local.get("dsc_lock", (v) => { if (v.dsc_lock?.id === TAB_ID) chrome.storage.local.remove("dsc_lock"); }); } catch {}
+  });
+
+  // 자동 정리 시작: 페이지 열고 20초 뒤 첫 실행, 이후 3분마다
+  refreshFab();
+  setTimeout(runAuto, 20 * 1000);
+  timer = setInterval(runAuto, INTERVAL_MIN * 60 * 1000);
+
+  // ---------- 규칙 관리 ----------
+  const FIELDS = [
+    ["blockAddresses", "스팸 주소 (한 줄에 하나)"],
+    ["blockDomains", "스팸 도메인 (하위 도메인 포함)"],
+    ["allowAddresses", "정상 주소 (항상 통과)"],
+    ["allowDomains", "정상 도메인"],
+    ["protectDomains", "보류 도메인 (서울대·병원·관공서)"],
+    ["subjectPatterns", "광고성 제목 패턴 (정규식, 한 줄에 하나)"],
+  ];
+  $("#dsc-rules").onclick = async () => {
+    const box = $("#dsc-rulebox");
+    if (!box.hidden) { box.hidden = true; return; }
+    const R = (state.R = await loadRules());
+    box.innerHTML = FIELDS.map(([k, t]) => `<label>${t}<textarea data-k="${k}">${esc(R[k].join("\n"))}</textarea></label>`).join("") +
+      `<div><button id="dsc-rsave" class="dsc-pri">저장</button> <button id="dsc-rreset">기본값으로</button>
+      <span style="margin-left:24px"></span><button id="dsc-relearn">스팸메일함 다시 학습</button> <button id="dsc-seenreset">검사 기록 초기화</button></div>`;
+    box.hidden = false;
+    box.querySelector("#dsc-rsave").onclick = async () => {
+      box.querySelectorAll("textarea").forEach((ta) => (R[ta.dataset.k] = ta.value.split("\n").map((s) => s.trim()).filter(Boolean)));
+      await saveRules(R);
+      box.hidden = true;
+      status("규칙을 저장했습니다. [검사 시작]을 다시 눌러 주세요.");
+    };
+    box.querySelector("#dsc-relearn").onclick = async () => {
+      try { await getContext(true, status); status("스팸메일함·보낸메일함을 다시 학습했습니다."); } catch (e) { status("⚠️ " + errMsg(e)); }
+    };
+    box.querySelector("#dsc-seenreset").onclick = async () => {
+      if (!confirm("이 계정의 검사 기록을 지웁니다. 다음 자동 정리부터 최근 2주 메일을 처음부터 다시 검사합니다. 진행할까요?")) return;
+      const st = await getSt();
+      await setSt({ ctx: st.ctx });
+      box.hidden = true;
+      status("검사 기록을 초기화했습니다.");
+    };
+    box.querySelector("#dsc-rreset").onclick = async () => {
+      if (!confirm("규칙을 기본값으로 되돌릴까요? (직접 추가한 주소도 지워집니다)")) return;
+      await store.set(STORE_KEY, {});
+      box.hidden = true;
+      status("기본 규칙으로 되돌렸습니다.");
+    };
+  };
+})();

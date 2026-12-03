@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Daum 메일 스팸 정리",
+  "version": "1.3.0",
+  "description": "다음 메일 전체메일에서 스팸을 찾아 휴지통으로 옮깁니다. 서울대·분당서울대병원·관공서는 보류, 한글 이름 발신자는 확인 후 처리.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://mail.daum.net/*", "https://cmail.daum.net/*"],
+  "content_scripts": [
+    {
+      "matches": ["https://mail.daum.net/*"],
+      "js": ["rules.js", "content.js"],
+      "css": ["panel.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+#dsc-fab{position:fixed;right:20px;bottom:20px;z-index:2147483000;background:#1E2761;color:#fff;border:0;border-radius:22px;padding:10px 16px;font-size:14px;font-weight:600;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}
+#dsc-fab:hover{background:#028090}
+#dsc-panel{display:none;position:fixed;right:20px;bottom:70px;z-index:2147483000;width:min(1000px,calc(100vw - 40px));height:min(680px,calc(100vh - 100px));background:#fff;border:1px solid #cfd6e4;border-radius:12px;box-shadow:0 10px 40px rgba(0,0,0,.25);font:13px/1.45 "Malgun Gothic",sans-serif;color:#222;flex-direction:column;overflow:hidden}
+#dsc-panel.open{display:flex}
+#dsc-panel button{font:inherit;border:1px solid #c8cfdc;background:#f6f8fb;border-radius:6px;padding:4px 10px;cursor:pointer}
+#dsc-panel button:disabled{opacity:.45;cursor:default}
+#dsc-panel .dsc-pri{background:#028090;border-color:#028090;color:#fff}
+#dsc-panel .dsc-danger{background:#c0392b;border-color:#c0392b;color:#fff;font-weight:600}
+.dsc-head{display:flex;align-items:center;gap:8px;padding:10px 14px;background:#1E2761;color:#fff}
+.dsc-head b{font-size:15px}.dsc-sp{flex:1}
+.dsc-head select{font:inherit;margin-left:4px}
+#dsc-status{padding:8px 14px;background:#eef6f6;border-bottom:1px solid #dde}
+#dsc-status small{color:#667}
+.dsc-tabs{display:flex;gap:6px;padding:8px 14px 0}
+.dsc-tabs button.on{background:#1E2761!important;color:#fff;border-color:#1E2761!important}
+.dsc-tabs i{font-style:normal;background:#02C39A;color:#fff;border-radius:10px;padding:0 7px;margin-left:4px}
+#dsc-list{flex:1;overflow:auto;padding:6px 14px}
+.dsc-desc{color:#555;padding:4px 0 6px}
+.dsc-row{display:grid;grid-template-columns:110px 220px 1fr 190px;gap:10px;align-items:center;padding:5px 2px;border-bottom:1px solid #f0f2f6}
+.dsc-row input{justify-self:start}
+.dsc-row:hover{background:#f7fafc}
+.dsc-from{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dsc-from small{display:block;color:#889;overflow:hidden;text-overflow:ellipsis}
+.dsc-subj{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dsc-why{color:#028090;font-size:12px}
+.dsc-ask{display:flex;gap:4px}
+.dsc-ask button.on[data-a="spam"]{background:#c0392b;color:#fff;border-color:#c0392b}
+.dsc-ask button.on[data-a="ok"]{background:#02C39A;color:#fff;border-color:#02C39A}
+.dsc-empty{color:#999;padding:20px;text-align:center}
+.dsc-foot{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-top:1px solid #dde;background:#fafbfd}
+#dsc-rulebox{position:absolute;inset:48px 0 0 0;background:#fff;overflow:auto;padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#dsc-rulebox[hidden]{display:none}
+#dsc-rulebox label{display:flex;flex-direction:column;font-weight:600}
+#dsc-rulebox textarea{height:130px;font:12px/1.4 Consolas,monospace;margin-top:4px}
+#dsc-fab .dsc-on{font-size:11px;background:#02C39A;border-radius:8px;padding:1px 6px;margin-left:4px}
+#dsc-fab .dsc-badge{background:#e67e22;border-radius:10px;padding:1px 7px;margin-left:4px}
+.dsc-auto{background:rgba(255,255,255,.12);border-radius:6px;padding:3px 8px;margin-left:10px;cursor:pointer}
+.dsc-when{font-size:12px;color:#556}.dsc-when small{display:block;color:#028090}
+.dsc-ver{opacity:.7;font-size:11px}
