@@ -185,7 +185,7 @@
     const addrs = new Set(), domains = new Set();
     for (const m of spamMails) {
       const a = lc(m.from?.addr), d = domainOf(a);
-      if (!a || domMatch(d, R.protectDomains) || domMatch(d, R.allowDomains)) continue;
+      if (!a || domMatch(d, R.protectDomains) || domMatch(d, R.allowDomains) || domMatch(d, R.trustedDomains || [])) continue;
       addrs.add(a);
       if (!domMatch(d, R.freeMailDomains) && !domMatch(d, R.addressOnlyDomains)) domains.add(rootDomain(d));
     }
@@ -234,27 +234,44 @@
   const fmtT = (t) => t ? `${t.slice(0, 4)}.${t.slice(4, 6)}.${t.slice(6, 8)} ${t.slice(8, 10)}:${t.slice(10, 12)}` : "";
 
   // 스팸메일함·보낸메일함 학습 결과도 저장해서 새로고침해도 다시 읽지 않음
+  // ---------- 누적 학습 (v1.4.3) ----------
+  // st.acc = { addrs:[], domains:[] }  한 번 배운 스팸 주소·도메인 (스팸메일함에서 지워져도 유지)
+  // st.forgot = { addrs:[], domains:[] }  사용자가 지운 것 (다시 배우지 않음)
+  const MAX_ACC = 20000;
+  function mergeAcc(st, learned) {
+    const acc = st.acc || { addrs: [], domains: [] }, forgot = st.forgot || { addrs: [], domains: [] };
+    const fa = new Set(forgot.addrs), fd = new Set(forgot.domains);
+    const addrs = [...new Set([...acc.addrs, ...learned.addrs])].filter((x) => !fa.has(x)).slice(-MAX_ACC);
+    const domains = [...new Set([...acc.domains, ...learned.domains])].filter((x) => !fd.has(x)).slice(-MAX_ACC);
+    st.acc = { addrs, domains };
+    return st.acc;
+  }
+
   async function getContext(force, say) {
     const R = await loadRules();
     const st = await getSt();
-    if (!force && st.ctx && Date.now() - st.ctx.t < CTX_TTL)
-      return { R, learned: st.ctx.learned, sentTo: new Set(st.ctx.sentTo) };
+    if (!force && st.ctx && Date.now() - st.ctx.t < CTX_TTL) {
+      const acc = st.acc || st.ctx.learned || { addrs: [], domains: [] };
+      return { R, learned: { addrs: acc.addrs, domains: acc.domains, kept: st.ctx.kept || st.ctx.learned?.kept || [] }, sentTo: new Set(st.ctx.sentTo) };
+    }
     say && say("스팸메일함에서 규칙 학습 중…");
-    const learned = learnFromSpam(await listFolder("SPAM", 2000), R);
+    const fresh = learnFromSpam(await listFolder("SPAM", 2000), R);
     say && say("직접 폴더에 정리해 둔 메일의 보낸 주소 확인 중…");
     const kept = new Set();
     for (const m of await listFolder("ALL", 3000))
       if (String(m.folderId || "").startsWith("F_") && m.from?.addr) kept.add(lc(m.from.addr));
-    learned.kept = [...kept];
     say && say("보낸메일함에서 내가 메일을 보낸 주소 확인 중…");
     const sentTo = new Set();
     for (const m of await listFolder("SENT", 2000))
       (Array.isArray(m.to) ? m.to : [m.to]).forEach((t) => t?.addr && sentTo.add(lc(t.addr)));
     const st2 = await getSt();
-    st2.ctx = { t: Date.now(), learned, sentTo: [...sentTo] };
+    if (!st2.acc && st2.ctx?.learned) mergeAcc(st2, st2.ctx.learned);   // 예전 버전 학습 결과도 이어받기
+    const acc = mergeAcc(st2, fresh);
+    st2.ctx = { t: Date.now(), kept: [...kept], sentTo: [...sentTo] };
     await setSt(st2);
-    return { R, learned, sentTo };
+    return { R, learned: { addrs: acc.addrs, domains: acc.domains, kept: [...kept] }, sentTo };
   }
+
 
   // 새로 온 메일: 마지막으로 확인한 메일 이후 + 최근 2주 안에 받은 것만
   async function fetchNew(st) {
@@ -608,23 +625,41 @@
     const box = $("#dsc-rulebox");
     if (!box.hidden) { box.hidden = true; return; }
     const R = (state.R = await loadRules());
+    const stL = await getSt();
+    const acc = stL.acc || { addrs: [], domains: [] };
     box.innerHTML = FIELDS.map(([k, t]) => `<label>${t}<textarea data-k="${k}">${esc(R[k].join("\n"))}</textarea></label>`).join("") +
+      `<label>스팸메일함에서 학습한 주소 (${acc.addrs.length}개, 이 계정) — 지운 주소는 다시 배우지 않음<textarea data-acc="addrs">${esc(acc.addrs.join("\n"))}</textarea></label>` +
+      `<label>스팸메일함에서 학습한 도메인 (${acc.domains.length}개, 이 계정)<textarea data-acc="domains">${esc(acc.domains.join("\n"))}</textarea></label>` +
       `<div><button id="dsc-rsave" class="dsc-pri">저장</button> <button id="dsc-rreset">기본값으로</button>
       <span style="margin-left:24px"></span><button id="dsc-relearn">스팸메일함 다시 학습</button> <button id="dsc-seenreset">검사 기록 초기화</button></div>`;
     box.hidden = false;
     box.querySelector("#dsc-rsave").onclick = async () => {
-      box.querySelectorAll("textarea").forEach((ta) => (R[ta.dataset.k] = ta.value.split("\n").map((s) => s.trim()).filter(Boolean)));
+      box.querySelectorAll("textarea[data-k]").forEach((ta) => (R[ta.dataset.k] = ta.value.split("\n").map((s) => s.trim()).filter(Boolean)));
       await saveRules(R);
+      // 학습 목록: 지운 항목은 '다시 배우지 않음'으로, 새로 적은 항목은 학습 목록에 추가
+      const st = await getSt();
+      const cur = st.acc || { addrs: [], domains: [] }, forgot = st.forgot || { addrs: [], domains: [] };
+      for (const k of ["addrs", "domains"]) {
+        const ta = box.querySelector(`textarea[data-acc="${k}"]`);
+        if (!ta) continue;
+        const now = [...new Set(ta.value.split("\n").map((x) => lc(x)).filter(Boolean))];
+        const nowSet = new Set(now);
+        const removed = cur[k].filter((x) => !nowSet.has(x));
+        forgot[k] = [...new Set([...forgot[k].filter((x) => !nowSet.has(x)), ...removed])];
+        cur[k] = now;
+      }
+      st.acc = cur; st.forgot = forgot;
+      await setSt(st);
       box.hidden = true;
       status("규칙을 저장했습니다. [검사 시작]을 다시 눌러 주세요.");
     };
     box.querySelector("#dsc-relearn").onclick = async () => {
-      try { await getContext(true, status); status("스팸메일함·보낸메일함을 다시 학습했습니다."); } catch (e) { status("⚠️ " + errMsg(e)); }
+      try { await getContext(true, status); const a = (await getSt()).acc || { addrs: [], domains: [] }; status(`스팸메일함을 학습했습니다. 누적: 주소 ${a.addrs.length}개 · 도메인 ${a.domains.length}개`); } catch (e) { status("⚠️ " + errMsg(e)); }
     };
     box.querySelector("#dsc-seenreset").onclick = async () => {
       if (!confirm("이 계정의 검사 기록을 지웁니다. 다음 자동 정리부터 최근 2주 메일을 처음부터 다시 검사합니다. 진행할까요?")) return;
       const st = await getSt();
-      await setSt({ ctx: st.ctx });
+      await setSt({ ctx: st.ctx, acc: st.acc, forgot: st.forgot });   // 학습 내용은 유지
       box.hidden = true;
       status("검사 기록을 초기화했습니다.");
     };
