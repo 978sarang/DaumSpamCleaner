@@ -94,7 +94,28 @@
   };
   const EMOJI = /[\p{Extended_Pictographic}☀-➿■-◿]/u;
 
+  // 학술지 투고 권유 점수 (rules.js의 academic 참고)
+  function makeAcademic(A) {
+    if (!A) return () => ({ s: 0, w: [] });
+    const re = (p, f = "i") => { try { return new RegExp(p, f); } catch { return null; } };
+    const N = re(A.name), AD = re(A.addr), S = re(A.subject, "gi"), ME = re(A.me), OD = re(A.oddDomain);
+    return (m) => {
+      const name = m.from?.name || "", addr = lc(m.from?.addr), subj = m.subject || "";
+      const local = addr.split("@")[0], dom = addr.split("@")[1] || "";
+      let s = 0; const w = [];
+      if (N && N.test(name)) { s++; w.push("이름"); }
+      if (AD && (AD.test(local) || AD.test(dom))) { s++; w.push("주소"); }
+      const hits = S ? (subj.match(S) || []).length : 0;
+      if (hits) { s += Math.min(2, hits); w.push("제목" + (hits > 1 ? "×2" : "")); }
+      if (ME && ME.test(subj) && !/[가-힣]/.test(subj)) { s += 2; w.push("내 이름"); }
+      if (OD && OD.test(dom)) { s++; w.push("도메인"); }
+      return { s, w };
+    };
+  }
+
   function makeClassifier(R, learned, sentTo) {
+    const acad = makeAcademic(R.academic);
+    const keptAddr = new Set(learned.kept || []);
     const subjRes = R.subjectPatterns.filter(Boolean).map((p) => { try { return new RegExp(p, "i"); } catch { return null; } }).filter(Boolean);
     const nameRe = (() => { try { return new RegExp(R.senderNamePattern, "i"); } catch { return null; } })();
     const blockAddr = new Set([...R.blockAddresses, ...learned.addrs].map(lc));
@@ -128,6 +149,13 @@
       }
 
       if (domMatch(dom, blockDom)) return { cat: "spam", why: "스팸 도메인 (" + rootDomain(dom) + ")" };
+
+      // 학술지 투고 권유: 정식 경로·내가 연락한 사람·폴더에 정리한 사람은 제외
+      if (R.academic && !sentTo.has(addr) && !keptAddr.has(addr) && !domMatch(dom, R.academic.legitDomains)) {
+        const a = acad(m);
+        if (a.s >= R.academic.spamScore) return { cat: "spam", why: `투고 권유 의심 ${a.s}점 (${a.w.join("·")})` };
+        if (a.s >= R.academic.askScore) return { cat: "ask", why: `학술 메일? ${a.s}점 (${a.w.join("·")})` };
+      }
       // 2글자 국가 도메인(.tw, .hk 등)은 정상으로 보고, 처음 보는 3글자 TLD(.zpq, .pih 등)만 스팸 신호
       if (tld && tld.length === 3 && !R.knownTlds.includes(tld) && !R.suspiciousTlds.includes(tld))
         return { cat: "spam", why: "이상한 도메인 (." + tld + ")" };
@@ -200,6 +228,11 @@
       return { R, learned: st.ctx.learned, sentTo: new Set(st.ctx.sentTo) };
     say && say("스팸메일함에서 규칙 학습 중…");
     const learned = learnFromSpam(await listFolder("SPAM", 2000), R);
+    say && say("직접 폴더에 정리해 둔 메일의 보낸 주소 확인 중…");
+    const kept = new Set();
+    for (const m of await listFolder("ALL", 3000))
+      if (String(m.folderId || "").startsWith("F_") && m.from?.addr) kept.add(lc(m.from.addr));
+    learned.kept = [...kept];
     say && say("보낸메일함에서 내가 메일을 보낸 주소 확인 중…");
     const sentTo = new Set();
     for (const m of await listFolder("SENT", 2000))

@@ -46,6 +46,32 @@ window.DSC_DEFAULT_RULES = {
   // 따옴표로 감싼 이름("-창고시리즈-", "X쉿!!~단독행사"), -로 감싼 이름, 별표·하트 등
   senderNamePattern: "^[\"'“].*[\"'”]$|^-.+-$|[★☆♥♡*~“”]|\\.\\.\\.|단독|특가|시리즈|정력|상담|확인-|\\*\\*",
 
+  // ---------- 학술지 투고 권유 스팸 (v1.4) ----------
+  // 학술 메일처럼 보이는 신호를 점수로 합산: 3점 이상 → 스팸, 2점 → 확인 필요
+  // 단, 정식 경로(투고 시스템·출판사·학회·대학/기관), 내가 메일을 보낸 주소, 내가 폴더에 정리해 둔 주소는 제외
+  academic: {
+    spamScore: 3,
+    askScore: 2,
+    // 보낸 사람 이름 (1점)
+    name: "journal|editorial|editor|publication|publishing|publisher|case reports?|scientific|annals|archives|bulletin|research|medicine|clinical|congress|conference|summit|symposium|webinar|global|international|academic|disease|therap|sciences|biology|zoology|cancer|oncology|reports|letters|open access",
+    // 보낸 주소·도메인 (1점)
+    addr: "journal|jour|case|clin|pub|research|scien|editor|annal|archiv|review|congress|conf|summit|symp|acad|medic|onco|surg|meeting|global|submit|manuscript|article|peer|scholar|author|contributor|paper|event|proceed|abstract|openaccess|clinres",
+    // 제목 (단어 하나당 1점, 최대 2점)
+    subject: "manuscript|submission|submit|call for [\\w ]{0,15}(papers|articles|chapters|abstracts|submissions)|special issue|editorial board|article processing|\\bAPC\\b|short communication|mini[- ]?review|case report|research article|review article|eminent|esteemed|distinguished|greetings|dear (dr|prof|professor|doctor)\\.?\\s|invit|oral talk|speaker|keynote|webinar|publish|journal|editor|indexed|scopus|impact factor|volume|contribution|follow[- ]?up|revisit|gentle|kind reminder|query|your (recent |valuable |interesting )?(article|paper|publication|work|research)|researchers|early bird|open access|\\d+% off|contribut|share your|findings|registration is (live|open)",
+    // 제목에 내 이름/주소 ("Eom KY: ...") — 영문 제목일 때만 (2점)
+    me: "eom\\s*k(eun)?[- ]?y(ong)?\\b|keun[- ]?yong|978sarang|dr\\.?\\s*eom|prof\\.?\\s*eom",
+    // 덜 흔한 도메인, 숫자·하이픈 많은 도메인, OA 도메인 (1점)
+    oddDomain: "\\.(info|co|us|io|biz|xyz|online|site)$|-\\d{2,}|\\d{3,}|-.*-|oa\\.[a-z]+$|openaccess",
+    // 정식 경로: 여기서 온 메일은 투고 권유 점수를 매기지 않음
+    legitDomains: [
+      "editorialmanager.com","manuscriptcentral.com","scholarone.com","elsevier.com","elsevier.net","sciencedirect.com",
+      "springer.com","springernature.com","nature.com","biomedcentral.com","wiley.com","tandfonline.com","taylorandfrancis.com",
+      "informa.com","sagepub.com","oup.com","lww.com","wolterskluwer.com","bmj.com","thelancet.com","jamanetwork.com","nejm.org",
+      "astro.org","redjournal.org","esmo.org","asco.org","aacr.org","estro.org","ctimeetings.com","ctimeetingtech.com","cureus.com",
+      "nih.gov","orcid.org","clarivate.com","researchgate.net","ac.kr","or.kr","go.kr","re.kr","edu","ac.uk","gov","snubh.org","snuh.org"
+    ]
+  },
+
   // 흔한 최상위 도메인. 여기 없는 이상한 TLD(.zpq, .pih 등)는 스팸 신호
   knownTlds: ["com","net","org","edu","gov","int","mil","biz","pro","app","dev","art","bio","med","one","new","fit","eco","kim","ltd","inc","llc","law","ngo","onl","mba","cpa","vip","asia","info","health","media","news","email","online","global","world","group","center","club"],
   // 무작위 하위 도메인이 잘 붙는 TLD
