@@ -150,7 +150,7 @@
       if (blockAddr.has(addr)) return { cat: "spam", why: "스팸 주소와 일치" };
 
       if (isKoreanName(name)) {
-        if (sentTo.has(addr)) return { cat: "clean" }; // 내가 메일을 보낸 적 있는 사람
+        if (sentTo.has(addr) || keptAddr.has(addr)) return { cat: "clean" }; // 내가 메일을 보냈거나 폴더에 정리해 둔 사람
         const ad = adSubject(subj);
         if (ad) return { cat: "spam", why: `한글 이름 + ${ad}` };
         const hint = domMatch(dom, blockDom) ? " (스팸 도메인)" : "";
