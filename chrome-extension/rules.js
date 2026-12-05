@@ -53,15 +53,27 @@ window.DSC_DEFAULT_RULES = {
     spamScore: 3,
     askScore: 2,
     // 보낸 사람 이름 (1점)
-    name: "journal|editorial|editor|publication|publishing|publisher|case reports?|scientific|annals|archives|bulletin|research|medicine|clinical|congress|conference|summit|symposium|webinar|global|international|academic|disease|therap|sciences|biology|zoology|cancer|oncology|reports|letters|open access",
+    name: "journal|editorial|editor|publication|publishing|publisher|case reports?|scientific|annals|archives|bulletin|research|medicine|clinical|congress|conference|summit|symposium|webinar|global|international|academic|disease|therap|sciences|biology|zoology|cancer|oncology|reports|letters|open access|review|reviewer|peer",
     // 보낸 주소·도메인 (1점)
     addr: "journal|jour|case|clin|pub|research|scien|editor|annal|archiv|review|congress|conf|summit|symp|acad|medic|onco|surg|meeting|global|submit|manuscript|article|peer|scholar|author|contributor|paper|event|proceed|abstract|openaccess|clinres",
     // 제목 (단어 하나당 1점, 최대 2점)
-    subject: "manuscript|submission|submit|call for [\\w ]{0,15}(papers|articles|chapters|abstracts|submissions)|special issue|editorial board|article processing|\\bAPC\\b|short communication|mini[- ]?review|case report|research article|review article|eminent|esteemed|distinguished|greetings|dear (dr|prof|professor|doctor)\\.?\\s|invit|oral talk|speaker|keynote|webinar|publish|journal|editor|indexed|scopus|impact factor|volume|contribution|follow[- ]?up|revisit|gentle|kind reminder|query|your (recent |valuable |interesting )?(article|paper|publication|work|research)|researchers|early bird|open access|\\d+% off|contribut|share your|findings|registration is (live|open)",
+    subject: "manuscript|submission|submit|call for [\\w ]{0,15}(papers|articles|chapters|abstracts|submissions)|special issue|editorial board|article processing|\\bAPC\\b|short communication|mini[- ]?review|case report|research article|review article|eminent|esteemed|distinguished|greetings|dear (dr|prof|professor|doctor)\\.?\\s|invit|oral talk|speaker|keynote|webinar|publish|journal|editor|indexed|scopus|impact factor|volume|contribution|follow[- ]?up|revisit|gentle|kind reminder|query|your (recent |valuable |interesting )?(article|paper|publication|work|research)|researchers|early bird|open access|\\d+% off|contribut|share your|findings|registration is (live|open)|peer[- ]?review|reviewer|invitation to review|review (request|invitation)|request to review|review (a|the|this) (manuscript|article|paper)|editorial (board|team|member|committee)|join (our|the) (editorial|board|team)|board member|(associate|guest|section|academic|honorary|chief|managing) editor|editor[- ]in[- ]chief|as an? (editor|reviewer)",
     // 제목에 내 이름/주소 ("Eom KY: ...") — 영문 제목일 때만 (2점)
     me: "eom\\s*k(eun)?[- ]?y(ong)?\\b|keun[- ]?yong|978sarang|dr\\.?\\s*eom|prof\\.?\\s*eom",
     // 덜 흔한 도메인, 숫자·하이픈 많은 도메인, OA 도메인 (1점)
     oddDomain: "\\.(info|co|us|io|biz|xyz|online|site)$|-\\d{2,}|\\d{3,}|-.*-|oa\\.[a-z]+$|openaccess",
+    // 이름난 부실(약탈적) 출판사·학회 도메인: 점수와 상관없이 바로 스팸 (하위 도메인 포함)
+    predatoryDomains: [
+      "omicsonline.org","omicsgroup.org","longdom.org","hilarispublisher.com","scitechnol.com","imedpub.com",
+      "alliedacademies.org","pulsus.com","primescholars.com","walshmedicalmedia.com","conferenceseries.com",
+      "gavinpublishers.com","austinpublishinggroup.com","juniperpublishers.com","lupinepublishers.com",
+      "crimsonpublishers.com","biomedres.us","medtextpublications.com","remedypublications.com",
+      "heraldopenaccess.us","annexpublishers.com","avensonline.org","graphyonline.com","openaccesspub.org",
+      "sciencepublishinggroup.com","scirp.org","oatext.com","meddocsonline.org","jacobspublishers.com",
+      "ommegaonline.org","peertechzpublications.com","jscimedcentral.com","symbiosisonlinepublishing.com",
+      "ecronicon.com","sryahwapublications.com","opastpublishers.com","auctoresonline.org","clinmedjournals.org",
+      "medcraveonline.com","fortunejournals.com","scholarsresearchlibrary.com","scientificfederation.com"
+    ],
     // 정식 경로: 여기서 온 메일은 투고 권유 점수를 매기지 않음
     legitDomains: [
       "editorialmanager.com","manuscriptcentral.com","scholarone.com","elsevier.com","elsevier.net","sciencedirect.com",

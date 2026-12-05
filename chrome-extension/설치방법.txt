@@ -29,6 +29,8 @@
   · 투고·심사 시스템(Editorial Manager, ScholarOne), 큰 출판사, 주요 학회, 대학·기관(.ac.kr, .or.kr, .edu, .gov 등)
   · 내가 메일을 보낸 적 있는 주소
   · 내가 직접 폴더(분당서울대병원, 학회 및 관련폴더 등)에 정리해 둔 메일의 보낸 주소
+- v1.4.1: 심사 요청(invitation to review, reviewer)·편집위원 초대(editorial board, guest/associate editor)도 같은 방식으로 판정합니다.
+- v1.4.1: 이름난 부실 출판사(OMICS 계열, Longdom, Hilaris, SciTechnol, iMedPub, Juniper, Lupine, Crimson, MedCrave 등) 도메인은 점수와 상관없이 바로 스팸입니다.
 - 기준은 rules.js 의 academic 항목에서 바꿀 수 있습니다.
 
 기타

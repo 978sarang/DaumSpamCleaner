@@ -150,10 +150,14 @@
 
       if (domMatch(dom, blockDom)) return { cat: "spam", why: "스팸 도메인 (" + rootDomain(dom) + ")" };
 
-      // 학술지 투고 권유: 정식 경로·내가 연락한 사람·폴더에 정리한 사람은 제외
+      // 이름난 부실 출판사 도메인 → 바로 스팸
+      if (R.academic && domMatch(dom, R.academic.predatoryDomains || []) && !sentTo.has(addr) && !keptAddr.has(addr))
+        return { cat: "spam", why: "부실 출판사 도메인 (" + rootDomain(dom) + ")" };
+
+      // 학술지 투고·심사·편집위원 권유: 정식 경로·내가 연락한 사람·폴더에 정리한 사람은 제외
       if (R.academic && !sentTo.has(addr) && !keptAddr.has(addr) && !domMatch(dom, R.academic.legitDomains)) {
         const a = acad(m);
-        if (a.s >= R.academic.spamScore) return { cat: "spam", why: `투고 권유 의심 ${a.s}점 (${a.w.join("·")})` };
+        if (a.s >= R.academic.spamScore) return { cat: "spam", why: `학술 권유 스팸 ${a.s}점 (${a.w.join("·")})` };
         if (a.s >= R.academic.askScore) return { cat: "ask", why: `학술 메일? ${a.s}점 (${a.w.join("·")})` };
       }
       // 2글자 국가 도메인(.tw, .hk 등)은 정상으로 보고, 처음 보는 3글자 TLD(.zpq, .pih 등)만 스팸 신호
