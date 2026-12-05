@@ -33,6 +33,13 @@
 - v1.4.1: 이름난 부실 출판사(OMICS 계열, Longdom, Hilaris, SciTechnol, iMedPub, Juniper, Lupine, Crimson, MedCrave 등) 도메인은 점수와 상관없이 바로 스팸입니다.
 - 기준은 rules.js 의 academic 항목에서 바꿀 수 있습니다.
 
+신뢰 발신처 — v1.4.2부터 (어떤 규칙에도 걸리지 않음)
+- 국내 학회: 보낸 사람 이름에 '학회·학술대회·연구회·심포지엄·연수강좌'가 들어간 메일, 대한암학회·대한방사선종양학회·대한두경부종양학회·대한이비인후과학회 등 도메인
+- 외국 학회: ASTRO, ESTRO, ESGO, AHNS, SGO, CITOS, ECHINO, ICHINO, ASCO, ESMO, AACR, NCCN 등 (이름 약칭 또는 도메인)
+- 유명 암 학술지: JCO, Lancet Oncology, JAMA Oncology, Annals of Oncology, Red/Green Journal, JGO, CRT, ROJ 등
+- 스팸메일함에 들어간 적이 있어도 신뢰 발신처가 우선합니다. 단 [규칙 관리]에 직접 넣은 스팸 주소와 부실 출판사 도메인은 예외.
+- [규칙 관리] → '신뢰 학회·학술지 도메인'에서 도메인을 추가할 수 있습니다.
+
 기타
 - [규칙 관리]에서 스팸/정상 주소, 도메인, 제목 패턴을 직접 고칠 수 있습니다.
 - 내가 메일을 보낸 적 있는 주소는 광고성 제목이어도 스팸으로 분류하지 않습니다.

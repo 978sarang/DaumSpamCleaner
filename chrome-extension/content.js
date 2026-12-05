@@ -14,7 +14,7 @@
   };
   // 사용자가 바꾼 부분(추가/삭제)만 저장 → 업데이트로 늘어난 기본 규칙도 계속 적용됨
   const LIST_KEYS = ["protectDomains", "protectNameWords", "blockDomains", "blockAddresses",
-    "allowAddresses", "allowDomains", "subjectPatterns"];
+    "allowAddresses", "allowDomains", "subjectPatterns", "trustedDomains"];
   async function loadRules() {
     const saved = (await store.get(STORE_KEY)) || {};
     const R = JSON.parse(JSON.stringify(DEF));
@@ -121,6 +121,10 @@
     const blockAddr = new Set([...R.blockAddresses, ...learned.addrs].map(lc));
     const allowAddr = new Set(R.allowAddresses.map(lc));
     const blockDom = [...R.blockDomains, ...learned.domains];
+    const reOr = (p, f) => { try { return p ? new RegExp(p, f) : null; } catch { return null; } };
+    const tKo = reOr(R.trustedNameKo, ""), tAc = reOr(R.trustedNameAcronym, ""), tFull = reOr(R.trustedNameFull, "i");
+    const predatory = (R.academic && R.academic.predatoryDomains) || [];
+    const explicitBlock = new Set(R.blockAddresses.map(lc));
 
     const adSubject = (s) => {
       if (subjRes.some((re) => re.test(s))) return "광고성 제목";
@@ -136,6 +140,11 @@
       const tld = dom.split(".").pop();
 
       if (allowAddr.has(addr) || domMatch(dom, R.allowDomains)) return { cat: "clean" };
+      // 신뢰 발신처: 학회·학술대회·유명 암 학술지 (부실 출판사 도메인은 이름을 흉내 내도 제외)
+      // (스팸메일함에서 학습한 주소보다 우선, [규칙 관리]에 직접 넣은 스팸 주소는 예외)
+      if (!domMatch(dom, predatory) && !explicitBlock.has(addr) &&
+          (domMatch(dom, R.trustedDomains || []) || (tKo && tKo.test(name)) || (tAc && tAc.test(name)) || (tFull && tFull.test(name))))
+        return { cat: "clean" };
       if (domMatch(dom, R.protectDomains) || R.protectNameWords.some((w) => w && name.includes(w)))
         return { cat: "hold", why: "서울대·병원·관공서 → 보류" };
       if (blockAddr.has(addr)) return { cat: "spam", why: "스팸 주소와 일치" };
@@ -592,6 +601,7 @@
     ["allowAddresses", "정상 주소 (항상 통과)"],
     ["allowDomains", "정상 도메인"],
     ["protectDomains", "보류 도메인 (서울대·병원·관공서)"],
+    ["trustedDomains", "신뢰 학회·학술지 도메인 (항상 통과)"],
     ["subjectPatterns", "광고성 제목 패턴 (정규식, 한 줄에 하나)"],
   ];
   $("#dsc-rules").onclick = async () => {

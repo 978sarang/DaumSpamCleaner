@@ -28,6 +28,26 @@ window.DSC_DEFAULT_RULES = {
   blockAddresses: [
     "editor.megajournalofsurgery@gmail.com"
   ],
+  // ---------- 신뢰 발신처 (v1.4.2): 학회·학술대회·유명 암 학술지 → 어떤 규칙에도 걸리지 않음 ----------
+  // 도메인 (하위 도메인 포함) — [규칙 관리]에서 추가 가능
+  trustedDomains: [
+    // 국내 학회·학술지
+    "cancer.or.kr", "kcs.or.kr", "kosro.or.kr", "ksro.or.kr", "kshno.or.kr", "korl.or.kr", "kgog.org", "gyncancer.or.kr",
+    "e-roj.org", "e-crt.org", "ejgo.org", "kams.or.kr", "koreamed.org",
+    // 외국 학회
+    "astro.org", "estro.org", "esgo.org", "ahns.info", "sgo.org", "asco.org", "ascopubs.org", "esmo.org", "aacr.org",
+    "aacrjournals.org", "nccn.org", "iaslc.org", "mascc.org", "igcs.org", "uicc.org", "jastro.or.jp", "fefaro.org",
+    // 유명 암 학술지
+    "redjournal.org", "thegreenjournal.com", "practicalradonc.org", "advancesradonc.org", "annalsofoncology.org",
+    "thelancet.com", "jamanetwork.com", "nejm.org", "nature.com", "cell.com", "acsjournals.onlinelibrary.wiley.com", "ijgc.bmj.com"
+  ],
+  // 보낸 사람 이름: 국내 학회 (한글)
+  trustedNameKo: "학회|학술대회|연구회|심포지엄|심포지움|연수강좌",
+  // 보낸 사람 이름: 외국 학회 약칭 (대소문자 구분, 단어 단위)
+  trustedNameAcronym: "\\b(ASTRO|ESTRO|ESGO|AHNS|SGO|CITOS|ECHINO|ICHINO|ASCO|ESMO|AACR|NCCN|IASLC|MASCC|IGCS|UICC|JASTRO|KROG|KGOG|FARO|KSRO|KCS)\\b",
+  // 보낸 사람 이름: 학회 정식 명칭·유명 암 학술지 (대소문자 무시)
+  trustedNameFull: "American Society for Radiation Oncology|European Society for Radiotherapy|European Society of Gynaecological Oncology|American Head and Neck Society|Society of Gynecologic Oncology|American Society of Clinical Oncology|European Society for Medical Oncology|American Association for Cancer Research|Head and Neck Oncology|Journal of Clinical Oncology|\\bJCO\\b|Lancet Oncology|JAMA Oncology|Annals of Oncology|Red Journal|Green Journal|International Journal of Radiation Oncology|Radiotherapy (and|&) Oncology|Practical Radiation Oncology|Advances in Radiation Oncology|Radiation Oncology Journal|Cancer Research and Treatment|Journal of Gynecologic Oncology|International Journal of Gynecological Cancer|Gynecologic Oncology|Oral Oncology|Head (&|and) Neck|Clinical Cancer Research|Cancer Discovery|Cancer Cell|CA: A Cancer Journal|Nature Reviews Clinical Oncology|New England Journal|NEJM",
+
   // 정상으로 확정한 주소/도메인 (항상 통과)
   allowAddresses: [],
   allowDomains: [],
