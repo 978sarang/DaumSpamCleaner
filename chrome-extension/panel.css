@@ -37,3 +37,4 @@
 .dsc-auto{background:rgba(255,255,255,.12);border-radius:6px;padding:3px 8px;margin-left:10px;cursor:pointer}
 .dsc-when{font-size:12px;color:#556}.dsc-when small{display:block;color:#028090}
 .dsc-ver{opacity:.7;font-size:11px}
+.dsc-note{grid-column:1/-1;color:#667;font-size:12px}

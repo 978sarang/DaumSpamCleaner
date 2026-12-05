@@ -132,19 +132,19 @@
       return null;
     };
 
-    return (m) => {
+    const base = (m) => {
       const name = m.from?.name || "";
       const addr = lc(m.from?.addr);
       const dom = domainOf(addr);
       const subj = m.subject || "";
       const tld = dom.split(".").pop();
 
-      if (allowAddr.has(addr) || domMatch(dom, R.allowDomains)) return { cat: "clean" };
+      if (allowAddr.has(addr) || domMatch(dom, R.allowDomains)) return { cat: "clean", sure: true };
       // 신뢰 발신처: 학회·학술대회·유명 암 학술지 (부실 출판사 도메인은 이름을 흉내 내도 제외)
       // (스팸메일함에서 학습한 주소보다 우선, [규칙 관리]에 직접 넣은 스팸 주소는 예외)
       if (!domMatch(dom, predatory) && !explicitBlock.has(addr) &&
           (domMatch(dom, R.trustedDomains || []) || (tKo && tKo.test(name)) || (tAc && tAc.test(name)) || (tFull && tFull.test(name))))
-        return { cat: "clean" };
+        return { cat: "clean", sure: true };
       if (domMatch(dom, R.protectDomains) || R.protectNameWords.some((w) => w && name.includes(w)))
         return { cat: "hold", why: "서울대·병원·관공서 → 보류" };
       if (blockAddr.has(addr)) return { cat: "spam", why: "스팸 주소와 일치" };
@@ -177,6 +177,17 @@
       const ad = adSubject(subj);
       if (ad && ad !== "제목에 이모지/기호" && !sentTo.has(addr)) return { cat: "spam", why: ad };
       return { cat: "clean" };
+    };
+    // 학습 결과 중 '불확실'한 주소·도메인 → 다른 규칙으로 정상일 때만 '확인 필요'
+    const unsureA = new Set((learned.addrsU || []).map(lc)), unsureD = learned.domainsU || [];
+    return (m) => {
+      const v = base(m);
+      if (v.cat !== "clean" || v.sure) return v;
+      const addr = lc(m.from?.addr), dom = domainOf(addr);
+      if (sentTo.has(addr) || keptAddr.has(addr)) return v;
+      if (unsureA.has(addr)) return { cat: "ask", why: "학습(불확실): 스팸메일함에 있던 주소" };
+      if (domMatch(dom, unsureD)) return { cat: "ask", why: "학습(불확실): 스팸메일함 도메인 (" + rootDomain(dom) + ")" };
+      return v;
     };
   }
 
@@ -234,28 +245,74 @@
   const fmtT = (t) => t ? `${t.slice(0, 4)}.${t.slice(4, 6)}.${t.slice(6, 8)} ${t.slice(8, 10)}:${t.slice(10, 12)}` : "";
 
   // 스팸메일함·보낸메일함 학습 결과도 저장해서 새로고침해도 다시 읽지 않음
-  // ---------- 누적 학습 (v1.4.3) ----------
-  // st.acc = { addrs:[], domains:[] }  한 번 배운 스팸 주소·도메인 (스팸메일함에서 지워져도 유지)
-  // st.forgot = { addrs:[], domains:[] }  사용자가 지운 것 (다시 배우지 않음)
+  // ---------- 누적 학습 + 점수 (v1.4.4) ----------
+  // st.acc = { addrs: {주소: {n, sp, f}}, domains: {도메인: {n, sp, a:[주소], f}} }
+  //   n: 스팸메일함에서 본 메일 수, sp: 그중 다른 규칙만으로도 스팸인 메일 수, f: 1=확실로 고정, -1=불확실로 고정
+  // st.accIds: 이미 센 스팸 메일 ID, st.forgot: 사용자가 지운 항목(다시 배우지 않음)
   const MAX_ACC = 20000;
-  function mergeAcc(st, learned) {
-    const acc = st.acc || { addrs: [], domains: [] }, forgot = st.forgot || { addrs: [], domains: [] };
-    const fa = new Set(forgot.addrs), fd = new Set(forgot.domains);
-    const addrs = [...new Set([...acc.addrs, ...learned.addrs])].filter((x) => !fa.has(x)).slice(-MAX_ACC);
-    const domains = [...new Set([...acc.domains, ...learned.domains])].filter((x) => !fd.has(x)).slice(-MAX_ACC);
-    st.acc = { addrs, domains };
-    return st.acc;
+  function normAcc(st) {
+    let acc = st.acc || {};
+    const conv = (x) => Array.isArray(x) ? Object.fromEntries(x.map((k) => [k, { n: 1, sp: 0 }])) : (x || {});
+    acc = { addrs: conv(acc.addrs), domains: conv(acc.domains) };
+    if (!st.acc && st.ctx?.learned) {   // v1.4.2 이전 학습 결과 이어받기
+      for (const k of st.ctx.learned.addrs || []) acc.addrs[k] = acc.addrs[k] || { n: 1, sp: 0 };
+      for (const k of st.ctx.learned.domains || []) acc.domains[k] = acc.domains[k] || { n: 1, sp: 0, a: [] };
+    }
+    st.acc = acc;
+    st.forgot = st.forgot || { addrs: [], domains: [] };
+    return acc;
+  }
+
+  function learnScored(st, spamMails, R) {
+    const acc = normAcc(st);
+    const fa = new Set(st.forgot.addrs), fd = new Set(st.forgot.domains);
+    const ids = new Set(st.accIds || []);
+    const baseCls = makeClassifier(R, { addrs: [], domains: [], kept: [] }, new Set());
+    for (const m of spamMails) {
+      const a = lc(m.from?.addr), d = domainOf(a);
+      if (!a || !m.id || ids.has(m.id)) continue;
+      ids.add(m.id);
+      if (domMatch(d, R.protectDomains) || domMatch(d, R.allowDomains) || domMatch(d, R.trustedDomains || [])) continue;
+      const sp = baseCls(m).cat === "spam" ? 1 : 0;
+      if (!fa.has(a)) { const A = (acc.addrs[a] = acc.addrs[a] || { n: 0, sp: 0 }); A.n++; A.sp += sp; }
+      if (!domMatch(d, R.freeMailDomains) && !domMatch(d, R.addressOnlyDomains)) {
+        const r = rootDomain(d);
+        if (!fd.has(r)) {
+          const D = (acc.domains[r] = acc.domains[r] || { n: 0, sp: 0, a: [] });
+          D.n++; D.sp += sp; D.a = D.a || [];
+          if (!D.a.includes(a) && D.a.length < 5) D.a.push(a);
+        }
+      }
+    }
+    st.accIds = [...ids].slice(-MAX_ACC);
+    for (const k of ["addrs", "domains"]) {
+      const keys = Object.keys(acc[k]);
+      if (keys.length > MAX_ACC) for (const x of keys.slice(0, keys.length - MAX_ACC)) delete acc[k][x];
+    }
+  }
+
+  const sureAddr = (o) => o.f === 1 || (o.f !== -1 && (o.sp >= 1 || o.n >= 2));
+  const sureDom = (o) => o.f === 1 || (o.f !== -1 && (o.sp >= 2 || (o.n >= 3 && (o.a || []).length >= 2) || (o.sp >= 1 && o.n >= 2)));
+  function deriveLearned(st, kept, sentTo) {
+    const acc = normAcc(st);
+    const addrs = [], addrsU = [], domains = [], domainsU = [];
+    for (const [a, o] of Object.entries(acc.addrs)) {
+      if (kept.has(a) || sentTo.has(a)) continue;     // 내가 정리했거나 연락한 주소는 학습에서 제외
+      (sureAddr(o) ? addrs : addrsU).push(a);
+    }
+    for (const [d, o] of Object.entries(acc.domains)) (sureDom(o) ? domains : domainsU).push(d);
+    return { addrs, addrsU, domains, domainsU, kept: [...kept] };
   }
 
   async function getContext(force, say) {
     const R = await loadRules();
     const st = await getSt();
     if (!force && st.ctx && Date.now() - st.ctx.t < CTX_TTL) {
-      const acc = st.acc || st.ctx.learned || { addrs: [], domains: [] };
-      return { R, learned: { addrs: acc.addrs, domains: acc.domains, kept: st.ctx.kept || st.ctx.learned?.kept || [] }, sentTo: new Set(st.ctx.sentTo) };
+      const kept = new Set(st.ctx.kept || st.ctx.learned?.kept || []), sentTo = new Set(st.ctx.sentTo);
+      return { R, learned: deriveLearned(st, kept, sentTo), sentTo };
     }
     say && say("스팸메일함에서 규칙 학습 중…");
-    const fresh = learnFromSpam(await listFolder("SPAM", 2000), R);
+    const spamMails = await listFolder("SPAM", 2000);
     say && say("직접 폴더에 정리해 둔 메일의 보낸 주소 확인 중…");
     const kept = new Set();
     for (const m of await listFolder("ALL", 3000))
@@ -265,12 +322,12 @@
     for (const m of await listFolder("SENT", 2000))
       (Array.isArray(m.to) ? m.to : [m.to]).forEach((t) => t?.addr && sentTo.add(lc(t.addr)));
     const st2 = await getSt();
-    if (!st2.acc && st2.ctx?.learned) mergeAcc(st2, st2.ctx.learned);   // 예전 버전 학습 결과도 이어받기
-    const acc = mergeAcc(st2, fresh);
+    learnScored(st2, spamMails, R);
     st2.ctx = { t: Date.now(), kept: [...kept], sentTo: [...sentTo] };
     await setSt(st2);
-    return { R, learned: { addrs: acc.addrs, domains: acc.domains, kept: [...kept] }, sentTo };
+    return { R, learned: deriveLearned(st2, kept, sentTo), sentTo };
   }
+
 
 
   // 새로 온 메일: 마지막으로 확인한 메일 이후 + 최근 2주 안에 받은 것만
@@ -626,40 +683,50 @@
     if (!box.hidden) { box.hidden = true; return; }
     const R = (state.R = await loadRules());
     const stL = await getSt();
-    const acc = stL.acc || { addrs: [], domains: [] };
+    const L = deriveLearned(stL, new Set(), new Set());
+    const ta = (key, title, list) => `<label>${title} (${list.length}개)<textarea data-acc="${key}">${esc(list.join("\n"))}</textarea></label>`;
     box.innerHTML = FIELDS.map(([k, t]) => `<label>${t}<textarea data-k="${k}">${esc(R[k].join("\n"))}</textarea></label>`).join("") +
-      `<label>스팸메일함에서 학습한 주소 (${acc.addrs.length}개, 이 계정) — 지운 주소는 다시 배우지 않음<textarea data-acc="addrs">${esc(acc.addrs.join("\n"))}</textarea></label>` +
-      `<label>스팸메일함에서 학습한 도메인 (${acc.domains.length}개, 이 계정)<textarea data-acc="domains">${esc(acc.domains.join("\n"))}</textarea></label>` +
+      ta("addrs:1", "학습한 주소 — 확실 (바로 스팸)", L.addrs) + ta("addrs:-1", "학습한 주소 — 불확실 (확인 필요)", L.addrsU) +
+      ta("domains:1", "학습한 도메인 — 확실 (바로 스팸)", L.domains) + ta("domains:-1", "학습한 도메인 — 불확실 (확인 필요)", L.domainsU) +
+      `<div class="dsc-note">줄을 다른 칸으로 옮기면 확실/불확실이 바뀌고, 지우면 다시 배우지 않습니다. (이 계정의 스팸메일함 학습 결과)</div>` +
       `<div><button id="dsc-rsave" class="dsc-pri">저장</button> <button id="dsc-rreset">기본값으로</button>
       <span style="margin-left:24px"></span><button id="dsc-relearn">스팸메일함 다시 학습</button> <button id="dsc-seenreset">검사 기록 초기화</button></div>`;
     box.hidden = false;
     box.querySelector("#dsc-rsave").onclick = async () => {
       box.querySelectorAll("textarea[data-k]").forEach((ta) => (R[ta.dataset.k] = ta.value.split("\n").map((s) => s.trim()).filter(Boolean)));
       await saveRules(R);
-      // 학습 목록: 지운 항목은 '다시 배우지 않음'으로, 새로 적은 항목은 학습 목록에 추가
+      // 학습 목록: 칸을 옮기면 확실/불확실 고정, 지우면 다시 배우지 않음
       const st = await getSt();
-      const cur = st.acc || { addrs: [], domains: [] }, forgot = st.forgot || { addrs: [], domains: [] };
+      const acc = normAcc(st);
+      const before = deriveLearned(st, new Set(), new Set());
       for (const k of ["addrs", "domains"]) {
-        const ta = box.querySelector(`textarea[data-acc="${k}"]`);
-        if (!ta) continue;
-        const now = [...new Set(ta.value.split("\n").map((x) => lc(x)).filter(Boolean))];
-        const nowSet = new Set(now);
-        const removed = cur[k].filter((x) => !nowSet.has(x));
-        forgot[k] = [...new Set([...forgot[k].filter((x) => !nowSet.has(x)), ...removed])];
-        cur[k] = now;
+        const listed = new Map();
+        for (const f of [1, -1]) {
+          const t = box.querySelector(`textarea[data-acc="${k}:${f}"]`);
+          if (!t) continue;
+          t.value.split("\n").map((x) => lc(x)).filter(Boolean).forEach((x) => listed.set(x, f));
+        }
+        const wasSure = new Set(k === "addrs" ? before.addrs : before.domains);
+        for (const [x, f] of listed) {
+          const o = (acc[k][x] = acc[k][x] || (k === "domains" ? { n: 0, sp: 0, a: [] } : { n: 0, sp: 0 }));
+          const nowSure = f === 1;
+          if (nowSure !== wasSure.has(x)) o.f = f;   // 사용자가 칸을 옮긴 항목만 고정
+          st.forgot[k] = st.forgot[k].filter((y) => y !== x);
+        }
+        for (const x of Object.keys(acc[k])) if (!listed.has(x)) { delete acc[k][x]; st.forgot[k].push(x); }
+        st.forgot[k] = [...new Set(st.forgot[k])].slice(-MAX_ACC);
       }
-      st.acc = cur; st.forgot = forgot;
       await setSt(st);
       box.hidden = true;
       status("규칙을 저장했습니다. [검사 시작]을 다시 눌러 주세요.");
     };
     box.querySelector("#dsc-relearn").onclick = async () => {
-      try { await getContext(true, status); const a = (await getSt()).acc || { addrs: [], domains: [] }; status(`스팸메일함을 학습했습니다. 누적: 주소 ${a.addrs.length}개 · 도메인 ${a.domains.length}개`); } catch (e) { status("⚠️ " + errMsg(e)); }
+      try { const c = await getContext(true, status); const l = c.learned; status(`스팸메일함을 학습했습니다. 주소 확실 ${l.addrs.length} · 불확실 ${l.addrsU.length} / 도메인 확실 ${l.domains.length} · 불확실 ${l.domainsU.length}`); } catch (e) { status("⚠️ " + errMsg(e)); }
     };
     box.querySelector("#dsc-seenreset").onclick = async () => {
       if (!confirm("이 계정의 검사 기록을 지웁니다. 다음 자동 정리부터 최근 2주 메일을 처음부터 다시 검사합니다. 진행할까요?")) return;
       const st = await getSt();
-      await setSt({ ctx: st.ctx, acc: st.acc, forgot: st.forgot });   // 학습 내용은 유지
+      await setSt({ ctx: st.ctx, acc: st.acc, accIds: st.accIds, forgot: st.forgot });   // 학습 내용은 유지
       box.hidden = true;
       status("검사 기록을 초기화했습니다.");
     };
