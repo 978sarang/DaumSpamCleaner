@@ -57,10 +57,12 @@
     }
     return out;
   }
-  async function moveToTrash(ids) {
+  // 스팸 판정 메일은 스팸메일함으로 이동 (v1.5.0, 이전에는 휴지통)
+  const DEST = "SPAM";
+  async function moveToSpam(ids) {
     for (let i = 0; i < ids.length; i += 50) {
       const chunk = ids.slice(i, i + 50);
-      const payload = { mailIds: JSON.stringify(chunk), moveToFolderId: "TRASH" };
+      const payload = { mailIds: JSON.stringify(chunk), moveToFolderId: DEST };
       let r = await fetch(API + "/v2/mails/modify", {
         method: "POST", credentials: "include",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -73,7 +75,7 @@
           body: JSON.stringify(payload),
         });
       }
-      if (!r.ok) throw new Error(`휴지통 이동 실패 (HTTP ${r.status})`);
+      if (!r.ok) throw new Error(`스팸메일함 이동 실패 (HTTP ${r.status})`);
     }
   }
 
@@ -267,11 +269,13 @@
     const acc = normAcc(st);
     const fa = new Set(st.forgot.addrs), fd = new Set(st.forgot.domains);
     const ids = new Set(st.accIds || []);
+    const moved = new Set(st.moved || []);
     const baseCls = makeClassifier(R, { addrs: [], domains: [], kept: [] }, new Set());
     for (const m of spamMails) {
       const a = lc(m.from?.addr), d = domainOf(a);
       if (!a || !m.id || ids.has(m.id)) continue;
       ids.add(m.id);
+      if (moved.has(m.id)) continue;   // 확장프로그램이 옮긴 메일은 학습하지 않음 (KY님이 옮긴 것만)
       if (domMatch(d, R.protectDomains) || domMatch(d, R.allowDomains) || domMatch(d, R.trustedDomains || [])) continue;
       const sp = baseCls(m).cat === "spam" ? 1 : 0;
       if (!fa.has(a)) { const A = (acc.addrs[a] = acc.addrs[a] || { n: 0, sp: 0 }); A.n++; A.sp += sp; }
@@ -417,13 +421,21 @@
     await store.set("dsc_pending", p);
   }
 
-  // 스팸은 휴지통으로, 확인 필요·보류는 대기 목록으로
+  // 확장프로그램이 직접 옮긴 메일 ID 기록 → 스팸메일함 학습에서 제외 (자기 판정으로 학습하지 않게)
+  async function rememberMoved(ids) {
+    const st = await getSt();
+    st.moved = [...new Set([...(st.moved || []), ...ids])].slice(-30000);
+    await setSt(st);
+  }
+
+  // 스팸은 스팸메일함으로, 확인 필요·보류는 대기 목록으로
   async function process(mails, how, say) {
     const { rows, fresh, learned } = await classify(mails, say);
     const spam = rows.filter((r) => r.cat === "spam");
     if (spam.length) {
-      say && say(`휴지통으로 옮기는 중… (${spam.length}건)`);
-      await moveToTrash(spam.map((r) => r.m.id));
+      say && say(`스팸메일함으로 옮기는 중… (${spam.length}건)`);
+      await moveToSpam(spam.map((r) => r.m.id));
+      await rememberMoved(spam.map((r) => r.m.id));
       await addLog(spam, how);
     }
     await addPending(rows.filter((r) => r.cat !== "spam"));
@@ -451,7 +463,7 @@
       const st = await getSt();
       const { mails, offEnd } = await fetchNew(st);
       const r = mails.length ? await process(mails, "자동") : { fresh: 0, spam: 0 };
-      // 휴지통 이동이 끝난 뒤에만 '검사함'으로 기록 → 실패하면 다음 번에 다시 시도
+      // 스팸메일함 이동이 끝난 뒤에만 '검사함'으로 기록 → 실패하면 다음 번에 다시 시도
       if (mails.length) await markSeen(mails, st.oldest ? null : { oldestOff: offEnd });
       await store.set("dsc_last", { t: Date.now(), moved: r.spam, fresh: r.fresh });
       refreshFab();
@@ -476,7 +488,7 @@
     fab.innerHTML = `🧹 스팸 정리${on ? ' <span class="dsc-on">자동</span>' : ""}${ask + hold ? ` <span class="dsc-badge">${ask + hold}</span>` : ""}`;
     const last = await store.get("dsc_last");
     fab.title = last ? (last.error ? `마지막 자동 정리 오류: ${last.error}` :
-      `마지막 자동 정리 ${new Date(last.t).toLocaleTimeString()} · 휴지통 ${last.moved}건 · 확인 필요 ${ask} · 보류 ${hold}`) : "";
+      `마지막 자동 정리 ${new Date(last.t).toLocaleTimeString()} · 스팸메일함 ${last.moved}건 · 확인 필요 ${ask} · 보류 ${hold}`) : "";
   }
 
   const panel = document.createElement("div");
@@ -498,7 +510,7 @@
       <span id="dsc-sel"></span>
       <span>
         <button id="dsc-hide" hidden>선택 안 한 메일 목록에서 숨기기</button>
-        <button id="dsc-trash" class="dsc-danger" disabled>선택한 메일 휴지통으로 이동</button>
+        <button id="dsc-trash" class="dsc-danger" disabled>선택한 메일 스팸메일함으로 이동</button>
       </span>
     </div>
     <div id="dsc-rulebox" hidden></div>`;
@@ -525,7 +537,7 @@
     const st = await getSt();
     const range = st.oldest ? `검사한 구간: ${fmtT(st.oldest)} ~ ${fmtT(st.newest)}` : "아직 검사한 메일 없음";
     const auto = last ? (last.error ? `⚠️ 마지막 자동 정리 오류: ${esc(last.error)}` :
-      `마지막 자동 정리 ${new Date(last.t).toLocaleTimeString()} — 새 메일 ${last.fresh ?? 0}건 확인, 휴지통 ${last.moved}건`) :
+      `마지막 자동 정리 ${new Date(last.t).toLocaleTimeString()} — 새 메일 ${last.fresh ?? 0}건 확인, 스팸메일함 ${last.moved}건`) :
       `${INTERVAL_MIN}분마다 최근 ${AUTO_DAYS}일 안에 온 새 메일만 정리합니다. 첫 실행을 기다리는 중…`;
     status((msg ? msg + "<br>" : "") + auto + ` <small>· ${range}${st.end ? " (마지막 메일까지 완료)" : ""}</small>`);
     if (!state.rows.some((r) => r.cat === curTab) && curTab !== "log")
@@ -534,10 +546,10 @@
   }
 
   const CATS = [
-    ["spam", "스팸", "이전 메일 검사에서 찾은 스팸 — 체크된 메일만 휴지통으로 옮깁니다 (자동 정리로 찾은 스팸은 이미 휴지통에 있음)"],
+    ["spam", "스팸", "이전 메일 검사에서 찾은 스팸 — 체크된 메일만 스팸메일함으로 옮깁니다 (자동 정리로 찾은 스팸은 이미 스팸메일통에 있음)"],
     ["ask", "확인 필요", "한글 이름 발신자 중 광고가 아닌 메일 — 스팸/정상을 골라 주세요"],
     ["hold", "보류", "서울대·분당서울대병원·관공서 — 기본은 지우지 않음"],
-    ["log", "처리 기록", "휴지통으로 옮긴 메일 (최근 500건) — 잘못 옮겨진 메일은 휴지통에서 복구하세요"],
+    ["log", "처리 기록", "스팸메일함으로 옮긴 메일 (최근 500건) — 잘못 옮겨진 메일은 스팸메일함에서 '스팸해제'로 되돌리세요"],
   ];
   let curTab = "ask";
 
@@ -642,15 +654,16 @@
     const sel = state.rows.filter((r) => r.sel);
     if (!sel.length) return;
     const held = sel.filter((r) => r.cat === "hold").length;
-    if (!confirm(`${sel.length}건을 휴지통으로 옮깁니다.${held ? `\n(보류 메일 ${held}건 포함)` : ""}\n휴지통에서 복구할 수 있습니다. 진행할까요?`)) return;
+    if (!confirm(`${sel.length}건을 스팸메일함으로 옮깁니다.${held ? `\n(보류 메일 ${held}건 포함)` : ""}\n스팸메일함에서 되돌릴 수 있습니다. 진행할까요?`)) return;
     $("#dsc-trash").disabled = true;
     try {
-      status(`휴지통으로 옮기는 중… (${sel.length}건)`);
-      await moveToTrash(sel.map((r) => r.m.id));
+      status(`스팸메일함으로 옮기는 중… (${sel.length}건)`);
+      await moveToSpam(sel.map((r) => r.m.id));
+      await rememberMoved(sel.map((r) => r.m.id));
       await addLog(sel, "직접");
       state.rows = state.rows.filter((r) => !r.sel);
       await dropPending(sel.map((r) => r.m.id));
-      status(`✅ ${sel.length}건을 휴지통으로 옮겼습니다. 메일 목록을 새로고침하면 반영됩니다.`);
+      status(`✅ ${sel.length}건을 스팸메일함으로 옮겼습니다. 메일 목록을 새로고침하면 반영됩니다.`);
       render();
     } catch (e) {
       status("⚠️ " + (isDead(e) ? errMsg(e) : esc(e.message) + " — 이 메시지를 알려주시면 고치겠습니다."));
@@ -726,7 +739,7 @@
     box.querySelector("#dsc-seenreset").onclick = async () => {
       if (!confirm("이 계정의 검사 기록을 지웁니다. 다음 자동 정리부터 최근 2주 메일을 처음부터 다시 검사합니다. 진행할까요?")) return;
       const st = await getSt();
-      await setSt({ ctx: st.ctx, acc: st.acc, accIds: st.accIds, forgot: st.forgot });   // 학습 내용은 유지
+      await setSt({ ctx: st.ctx, acc: st.acc, accIds: st.accIds, forgot: st.forgot, moved: st.moved });   // 학습 내용은 유지
       box.hidden = true;
       status("검사 기록을 초기화했습니다.");
     };
