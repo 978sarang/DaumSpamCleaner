@@ -117,6 +117,7 @@
 
   function makeClassifier(R, learned, sentTo) {
     const acad = makeAcademic(R.academic);
+    const score = learned.score || {};
     const keptAddr = new Set(learned.kept || []);
     const subjRes = R.subjectPatterns.filter(Boolean).map((p) => { try { return new RegExp(p, "i"); } catch { return null; } }).filter(Boolean);
     const nameRe = (() => { try { return new RegExp(R.senderNamePattern, "i"); } catch { return null; } })();
@@ -148,7 +149,16 @@
           (domMatch(dom, R.trustedDomains || []) || (tKo && tKo.test(name)) || (tAc && tAc.test(name)) || (tFull && tFull.test(name))))
         return { cat: "clean", sure: true };
       if (domMatch(dom, R.protectDomains) || R.protectNameWords.some((w) => w && name.includes(w)))
+      {
+        // 보류 주소별 판단 점수 (보류 칸에서 옮김 = 스팸+1, 숨김 = 정상+1, 되돌림 = 정상+2)
+        const sc = score[addr];
+        if (sc) {
+          if (sc.sp >= 3 && !sc.ok) return { cat: "spam", why: `보류 주소 — 스팸 처리 ${sc.sp}회 · 정상 0회` };
+          if (sc.ok >= 2 && !sc.sp) return { cat: "clean", sure: true };
+          if (sc.sp > (sc.ok || 0)) return { cat: "hold", why: `보류 · 스팸 처리 ${sc.sp}회 · 정상 ${sc.ok || 0}회`, pre: true };
+        }
         return { cat: "hold", why: "서울대·병원·관공서 → 보류" };
+      }
       if (blockAddr.has(addr)) return { cat: "spam", why: "스팸 주소와 일치" };
 
       if (isKoreanName(name)) {
@@ -184,8 +194,12 @@
     const unsureA = new Set((learned.addrsU || []).map(lc)), unsureD = learned.domainsU || [];
     return (m) => {
       const v = base(m);
-      if (v.cat !== "clean" || v.sure) return v;
       const addr = lc(m.from?.addr), dom = domainOf(addr);
+      // 전에 스팸에서 정상으로 되돌린 주소: 스팸 규칙에 걸려도 바로 옮기지 않고 확인 필요
+      const sc = score[addr];
+      if (v.cat === "spam" && sc && sc.ok >= 1 && sc.ok >= (sc.sp || 0) && !/^보류 주소/.test(v.why || ""))
+        return { cat: "ask", why: `전에 정상으로 되돌린 주소 (정상 ${sc.ok} · 스팸 ${sc.sp || 0}) — ${v.why}` };
+      if (v.cat !== "clean" || v.sure) return v;
       if (sentTo.has(addr) || keptAddr.has(addr)) return v;
       if (unsureA.has(addr)) return { cat: "ask", why: "학습(불확실): 스팸메일함에 있던 주소" };
       if (domMatch(dom, unsureD)) return { cat: "ask", why: "학습(불확실): 스팸메일함 도메인 (" + rootDomain(dom) + ")" };
@@ -305,7 +319,48 @@
       (sureAddr(o) ? addrs : addrsU).push(a);
     }
     for (const [d, o] of Object.entries(acc.domains)) (sureDom(o) ? domains : domainsU).push(d);
-    return { addrs, addrsU, domains, domainsU, kept: [...kept] };
+    return { addrs, addrsU, domains, domainsU, kept: [...kept], score: st.score || {} };
+  }
+
+  // ---------- 주소별 판단 점수 (v1.6.0) ----------
+  // st.score = { 주소: { sp: 스팸으로 판단한 횟수, ok: 정상으로 판단한 점수 } }
+  async function bumpScore(rows, field, by = 1) {
+    if (!rows.length) return;
+    const st = await getSt();
+    st.score = st.score || {};
+    for (const r of rows) {
+      const a = lc(r.m.from?.addr); if (!a) continue;
+      const o = (st.score[a] = st.score[a] || { sp: 0, ok: 0 });
+      o[field] = (o[field] || 0) + by;
+    }
+    await setSt(st);
+  }
+
+  // 확장프로그램이 스팸메일함으로 옮긴 메일을 KY님이 되돌렸는지 확인 → 정상 +2, 학습·스팸 주소에서 내림
+  async function detectUndo(mails) {
+    const st = await getSt();
+    const moved = new Set(st.moved || []), undone = new Set(st.undone || []);
+    const back = mails.filter((m) => moved.has(m.id) && !undone.has(m.id) && m.folderId !== "SPAM" && m.folderId !== "TRASH");
+    if (!back.length) return 0;
+    st.score = st.score || {};
+    const acc = normAcc(st);
+    const R = await loadRules();
+    let changed = false;
+    for (const m of back) {
+      const a = lc(m.from?.addr);
+      undone.add(m.id);
+      if (!a) continue;
+      const o = (st.score[a] = st.score[a] || { sp: 0, ok: 0 });
+      o.ok = (o.ok || 0) + 2;
+      if (acc.addrs[a]) acc.addrs[a].f = -1;                      // 학습한 주소는 '불확실'로 내림
+      const before = R.blockAddresses.length;
+      R.blockAddresses = R.blockAddresses.filter((x) => lc(x) !== a);   // 직접 정한 스팸 주소도 해제
+      if (R.blockAddresses.length !== before) changed = true;
+    }
+    st.undone = [...undone].slice(-30000);
+    await setSt(st);
+    if (changed) await saveRules(R);
+    return back.length;
   }
 
   async function getContext(force, say) {
@@ -319,8 +374,10 @@
     const spamMails = await listFolder("SPAM", 2000);
     say && say("직접 폴더에 정리해 둔 메일의 보낸 주소 확인 중…");
     const kept = new Set();
-    for (const m of await listFolder("ALL", 3000))
+    const allMails = await listFolder("ALL", 3000);
+    for (const m of allMails)
       if (String(m.folderId || "").startsWith("F_") && m.from?.addr) kept.add(lc(m.from.addr));
+    await detectUndo(allMails);
     say && say("보낸메일함에서 내가 메일을 보낸 주소 확인 중…");
     const sentTo = new Set();
     for (const m of await listFolder("SENT", 2000))
@@ -387,7 +444,7 @@
       fresh++;
       if (m.folderId === "TRASH" || m.folderId === "SPAM") continue;
       const k = cls(m);
-      if (k.cat !== "clean") rows.push({ m, cat: k.cat, why: k.why, sel: k.cat === "spam" });
+      if (k.cat !== "clean") rows.push({ m, cat: k.cat, why: k.why, sel: k.cat === "spam" || !!k.pre, pre: !!k.pre });
     }
     return { rows, fresh, learned: c.learned };
   }
@@ -417,7 +474,7 @@
   async function addPending(rows) {
     const p = (await store.get("dsc_pending")) || [];
     const have = new Set(p.map((x) => x.m.id));
-    for (const r of rows) if (!have.has(r.m.id)) p.push({ cat: r.cat, why: r.why, m: slim(r.m) });
+    for (const r of rows) if (!have.has(r.m.id)) p.push({ cat: r.cat, why: r.why, pre: !!r.pre, m: slim(r.m) });
     await store.set("dsc_pending", p);
   }
 
@@ -461,6 +518,7 @@
       if (!(await autoEnabled())) return;
       if (!(await takeLock())) return;
       const st = await getSt();
+      await detectUndo(await listFolder("ALL", 200));   // 최근 메일에서 '스팸해제'로 되돌린 것 확인
       const { mails, offEnd } = await fetchNew(st);
       const r = mails.length ? await process(mails, "자동") : { fresh: 0, spam: 0 };
       // 스팸메일함 이동이 끝난 뒤에만 '검사함'으로 기록 → 실패하면 다음 번에 다시 시도
@@ -533,7 +591,7 @@
   async function loadPendingIntoPanel(msg) {
     const p = (await store.get("dsc_pending")) || [];
     const keepSel = new Map(state.rows.map((r) => [r.m.id, r.sel]));
-    state.rows = p.map((x) => ({ m: x.m, cat: x.cat, why: x.why, sel: keepSel.has(x.m.id) ? keepSel.get(x.m.id) : x.cat === "spam" }));
+    state.rows = p.map((x) => ({ m: x.m, cat: x.cat, why: x.why, sel: keepSel.has(x.m.id) ? keepSel.get(x.m.id) : (x.cat === "spam" || !!x.pre) }));
     const last = await store.get("dsc_last");
     const st = await getSt();
     const range = st.oldest ? `검사한 구간: ${fmtT(st.oldest)} ~ ${fmtT(st.newest)}` : "아직 검사한 메일 없음";
@@ -594,6 +652,7 @@
       el.querySelectorAll(".dsc-ask button").forEach((b) => (b.onclick = async () => {
         state.choice[r.m.id] = b.dataset.a; r.sel = b.dataset.a === "spam";
         await rememberChoice(r.m, b.dataset.a);
+        if (b.dataset.a === "ok") await bumpScore([r], "ok");
         if (b.dataset.a === "ok") { state.rows = state.rows.filter((x) => x !== r); await dropPending([r.m.id]); }
         render();
       }));
@@ -649,7 +708,9 @@
   };
 
   $("#dsc-hide").onclick = async () => {
-    const ids = state.rows.filter((r) => r.cat === curTab && !r.sel).map((r) => r.m.id);
+    const hidden = state.rows.filter((r) => r.cat === curTab && !r.sel);
+    if (curTab === "hold") await bumpScore(hidden, "ok");          // 보류에서 넘긴 주소 → 정상 +1
+    const ids = hidden.map((r) => r.m.id);
     state.rows = state.rows.filter((r) => !ids.includes(r.m.id));
     await dropPending(ids);
     render();
@@ -661,6 +722,7 @@
     if (!sel.length || curTab !== "ask") return;
     if (!confirm(`${sel.length}건을 정상으로 처리합니다.\n이 보낸 사람들은 다음부터 묻지 않습니다. 진행할까요?`)) return;
     for (const r of sel) { state.choice[r.m.id] = "ok"; await rememberChoice(r.m, "ok"); }
+    await bumpScore(sel, "ok");
     const ids = sel.map((r) => r.m.id);
     state.rows = state.rows.filter((r) => !ids.includes(r.m.id));
     await dropPending(ids);
@@ -689,6 +751,7 @@
       await addLog(sel, "직접");
       // 확인 필요에서 옮긴 메일의 보낸 사람은 다음부터 바로 스팸
       for (const r of sel) if (r.cat === "ask") await rememberChoice(r.m, "spam");
+      await bumpScore(sel, "sp");                                    // 옮긴 주소 → 스팸 +1
       const movedIds = new Set(sel.map((r) => r.m.id));
       state.rows = state.rows.filter((r) => !movedIds.has(r.m.id));
       await dropPending(sel.map((r) => r.m.id));
@@ -731,6 +794,8 @@
       ta("addrs:1", "학습한 주소 — 확실 (바로 스팸)", L.addrs) + ta("addrs:-1", "학습한 주소 — 불확실 (확인 필요)", L.addrsU) +
       ta("domains:1", "학습한 도메인 — 확실 (바로 스팸)", L.domains) + ta("domains:-1", "학습한 도메인 — 불확실 (확인 필요)", L.domainsU) +
       `<div class="dsc-note">줄을 다른 칸으로 옮기면 확실/불확실이 바뀌고, 지우면 다시 배우지 않습니다. (이 계정의 스팸메일함 학습 결과)</div>` +
+      `<label style="grid-column:1/-1">주소별 판단 점수 (주소 스팸횟수 정상점수) — 보류 칸에서 옮기면 스팸+1, 숨기면 정상+1, 스팸해제로 되돌리면 정상+2. 줄을 지우면 초기화
+        <textarea data-score="1">${esc(Object.entries(stL.score || {}).map(([a, o]) => `${a} ${o.sp || 0} ${o.ok || 0}`).join("\n"))}</textarea></label>` +
       `<div><button id="dsc-rsave" class="dsc-pri">저장</button> <button id="dsc-rreset">기본값으로</button>
       <span style="margin-left:24px"></span><button id="dsc-relearn">스팸메일함 다시 학습</button> <button id="dsc-seenreset">검사 기록 초기화</button></div>`;
     box.hidden = false;
@@ -758,6 +823,15 @@
         for (const x of Object.keys(acc[k])) if (!listed.has(x)) { delete acc[k][x]; st.forgot[k].push(x); }
         st.forgot[k] = [...new Set(st.forgot[k])].slice(-MAX_ACC);
       }
+      const sta = box.querySelector('textarea[data-score]');
+      if (sta) {
+        const sc = {};
+        for (const line of sta.value.split("\n")) {
+          const [a, sp, ok] = line.trim().split(/\s+/);
+          if (a && a.includes("@")) sc[lc(a)] = { sp: Math.max(0, +sp || 0), ok: Math.max(0, +ok || 0) };
+        }
+        st.score = sc;
+      }
       await setSt(st);
       box.hidden = true;
       status("규칙을 저장했습니다. [검사 시작]을 다시 눌러 주세요.");
@@ -768,7 +842,7 @@
     box.querySelector("#dsc-seenreset").onclick = async () => {
       if (!confirm("이 계정의 검사 기록을 지웁니다. 다음 자동 정리부터 최근 2주 메일을 처음부터 다시 검사합니다. 진행할까요?")) return;
       const st = await getSt();
-      await setSt({ ctx: st.ctx, acc: st.acc, accIds: st.accIds, forgot: st.forgot, moved: st.moved });   // 학습 내용은 유지
+      await setSt({ ctx: st.ctx, acc: st.acc, accIds: st.accIds, forgot: st.forgot, moved: st.moved, undone: st.undone, score: st.score });   // 학습 내용은 유지
       box.hidden = true;
       status("검사 기록을 초기화했습니다.");
     };
