@@ -510,6 +510,7 @@
       <span id="dsc-sel"></span>
       <span>
         <button id="dsc-hide" hidden>선택 안 한 메일 목록에서 숨기기</button>
+        <button id="dsc-ok" hidden>선택 메일 정상 처리</button>
         <button id="dsc-trash" class="dsc-danger" disabled>선택한 메일 스팸메일함으로 이동</button>
       </span>
     </div>
@@ -546,8 +547,8 @@
   }
 
   const CATS = [
-    ["spam", "스팸", "이전 메일 검사에서 찾은 스팸 — 체크된 메일만 스팸메일함으로 옮깁니다 (자동 정리로 찾은 스팸은 이미 스팸메일통에 있음)"],
-    ["ask", "확인 필요", "한글 이름 발신자 중 광고가 아닌 메일 — 스팸/정상을 골라 주세요"],
+    ["spam", "스팸", "이전 메일 검사에서 찾은 스팸 — 체크된 메일만 스팸메일함으로 옮깁니다 (자동 정리로 찾은 스팸은 이미 스팸메일함에 있음)"],
+    ["ask", "확인 필요", "판정이 애매한 메일 — 한 통씩 [스팸]/[정상]을 누르거나, 체크한 뒤 아래 버튼으로 한꺼번에 처리하세요. 고른 결과는 기억합니다"],
     ["hold", "보류", "서울대·분당서울대병원·관공서 — 기본은 지우지 않음"],
     ["log", "처리 기록", "스팸메일함으로 옮긴 메일 (최근 500건) — 잘못 옮겨진 메일은 스팸메일함에서 '스팸해제'로 되돌리세요"],
   ];
@@ -559,6 +560,7 @@
       `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${t}${k !== "log" ? ` <i>${cnt(k)}</i>` : ""}</button>`).join("");
     $(".dsc-tabs").querySelectorAll("button").forEach((b) => (b.onclick = () => { curTab = b.dataset.tab; render(); }));
     $("#dsc-hide").hidden = curTab === "log" || curTab === "ask" || !cnt(curTab);
+    $("#dsc-ok").hidden = curTab !== "ask" || !cnt("ask");
 
     const desc = CATS.find((c) => c[0] === curTab)[2];
     if (curTab === "log") {
@@ -572,12 +574,13 @@
     }
 
     const rows = state.rows.filter((r) => r.cat === curTab);
-    $("#dsc-list").innerHTML = `<div class="dsc-desc">${desc}${curTab !== "ask" ? ` · <a href="#" id="dsc-all">전체 선택</a> / <a href="#" id="dsc-none">전체 해제</a>` : ""}</div>` +
+    $("#dsc-list").innerHTML = `<div class="dsc-desc">${desc}${rows.length ? ` · <a href="#" id="dsc-all">전체 선택</a> / <a href="#" id="dsc-none">전체 해제</a>` : ""}</div>` +
       (rows.length ? rows.map((r) => {
         const m = r.m;
+        const cb = `<input type="checkbox" ${r.sel ? "checked" : ""}>`;
         const ctl = curTab === "ask"
-          ? `<span class="dsc-ask"><button data-a="spam" class="${state.choice[m.id] === "spam" ? "on" : ""}">스팸</button><button data-a="ok" class="${state.choice[m.id] === "ok" ? "on" : ""}">정상</button></span>`
-          : `<input type="checkbox" ${r.sel ? "checked" : ""}>`;
+          ? `<span class="dsc-ask">${cb}<button data-a="spam" class="${state.choice[m.id] === "spam" ? "on" : ""}">스팸</button><button data-a="ok" class="${state.choice[m.id] === "ok" ? "on" : ""}">정상</button></span>`
+          : cb;
         return `<div class="dsc-row" data-id="${esc(m.id)}">${ctl}
           <span class="dsc-from" title="${esc(m.from?.addr)}">${esc(m.from?.name || m.from?.addr)}<small>${esc(m.from?.addr)}</small></span>
           <span class="dsc-subj">${esc(m.subject)}</span>
@@ -614,11 +617,13 @@
     await store.set("dsc_pending", ((await store.get("dsc_pending")) || []).filter((x) => !s.has(x.m.id)));
     refreshFab();
   }
+  // 선택은 지금 보고 있는 칸 안에서만 적용
+  const selectedHere = () => state.rows.filter((r) => r.cat === curTab && r.sel);
   function updateSel() {
-    const n = state.rows.filter((r) => r.sel).length;
-    const pending = state.rows.filter((r) => r.cat === "ask" && !state.choice[r.m.id]).length;
-    $("#dsc-sel").textContent = `선택 ${n}건` + (pending ? ` · 확인 필요 ${pending}건 미선택(그대로 둠)` : "");
+    const n = curTab === "log" ? 0 : selectedHere().length;
+    $("#dsc-sel").textContent = curTab === "log" ? "" : `선택 ${n}건`;
     $("#dsc-trash").disabled = n === 0;
+    $("#dsc-ok").disabled = n === 0;
   }
 
   // 이전 메일(2주 이전 포함): 지난번에 멈춘 곳부터 이어서 검사 → 목록으로 보여주고 직접 확인 후 이동
@@ -650,18 +655,42 @@
     render();
   };
 
+  // 확인 필요: 선택 메일 정상 처리 → 보낸 사람을 정상으로 기억하고 목록에서 뺌
+  $("#dsc-ok").onclick = async () => {
+    const sel = selectedHere();
+    if (!sel.length || curTab !== "ask") return;
+    if (!confirm(`${sel.length}건을 정상으로 처리합니다.\n이 보낸 사람들은 다음부터 묻지 않습니다. 진행할까요?`)) return;
+    for (const r of sel) { state.choice[r.m.id] = "ok"; await rememberChoice(r.m, "ok"); }
+    const ids = sel.map((r) => r.m.id);
+    state.rows = state.rows.filter((r) => !ids.includes(r.m.id));
+    await dropPending(ids);
+    status(`✅ ${sel.length}건을 정상으로 처리했습니다.`);
+    render();
+  };
+
   $("#dsc-trash").onclick = async () => {
-    const sel = state.rows.filter((r) => r.sel);
+    const sel = selectedHere();
     if (!sel.length) return;
     const held = sel.filter((r) => r.cat === "hold").length;
     if (!confirm(`${sel.length}건을 스팸메일함으로 옮깁니다.${held ? `\n(보류 메일 ${held}건 포함)` : ""}\n스팸메일함에서 되돌릴 수 있습니다. 진행할까요?`)) return;
+    // 칸 전체를 한꺼번에 옮기는 경우 → 실수일 수 있으니 한 번 더 확인
+    const tabTotal = state.rows.filter((r) => r.cat === curTab).length;
+    const tabName = (CATS.find((c) => c[0] === curTab) || [])[1] || "";
+    if (sel.length >= 2 && sel.length === tabTotal &&
+        !confirm(`⚠️ '${tabName}' 칸의 메일 ${sel.length}건 전체를 스팸으로 옮기려고 합니다.\n전체 선택이 실수가 아닌지 다시 확인해 주세요.\n\n정말 전부 옮길까요?`)) {
+      status("전체 이동을 취소했습니다.");
+      return;
+    }
     $("#dsc-trash").disabled = true;
     try {
       status(`스팸메일함으로 옮기는 중… (${sel.length}건)`);
       await moveToSpam(sel.map((r) => r.m.id));
       await rememberMoved(sel.map((r) => r.m.id));
       await addLog(sel, "직접");
-      state.rows = state.rows.filter((r) => !r.sel);
+      // 확인 필요에서 옮긴 메일의 보낸 사람은 다음부터 바로 스팸
+      for (const r of sel) if (r.cat === "ask") await rememberChoice(r.m, "spam");
+      const movedIds = new Set(sel.map((r) => r.m.id));
+      state.rows = state.rows.filter((r) => !movedIds.has(r.m.id));
       await dropPending(sel.map((r) => r.m.id));
       status(`✅ ${sel.length}건을 스팸메일함으로 옮겼습니다. 메일 목록을 새로고침하면 반영됩니다.`);
       render();
