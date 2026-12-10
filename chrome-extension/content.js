@@ -206,7 +206,8 @@
         return { cat: "ask", why: "한글 이름, 광고 아님" + hint };
       }
 
-      if (domMatch(dom, blockDom)) return { cat: "spam", why: "스팸 도메인 (" + rootDomain(dom) + ")" };
+      // 학습한 스팸 도메인 (단, 내가 정리했거나 연락한 주소는 도메인 규칙보다 우선)
+      if (domMatch(dom, blockDom) && !keptAddr.has(addr) && !sentTo.has(addr)) return { cat: "spam", why: "스팸 도메인 (" + rootDomain(dom) + ")" };
 
       // 이름난 부실 출판사 도메인 → 바로 스팸
       if (R.academic && domMatch(dom, R.academic.predatoryDomains || []) && !sentTo.has(addr) && !keptAddr.has(addr))
@@ -366,7 +367,12 @@
       if (kept.has(a) || sentTo.has(a)) continue;     // 내가 정리했거나 연락한 주소는 학습에서 제외
       (sureAddr(o) ? addrs : addrsU).push(a);
     }
-    for (const [d, o] of Object.entries(acc.domains)) (sureDom(o) ? domains : domainsU).push(d);
+    // 내가 정리했거나 연락한 주소가 있는 도메인 = 광고와 정상이 섞인 곳 → '확실'로 막지 않고 '불확실'로
+    const goodRoots = new Set([...kept, ...sentTo].map((a) => rootDomain(domainOf(a))).filter(Boolean));
+    for (const [d, o] of Object.entries(acc.domains)) {
+      const sure = o.f === 1 ? true : o.f === -1 ? false : sureDom(o) && !goodRoots.has(d);   // 사용자가 고정한 값이 우선
+      (sure ? domains : domainsU).push(d);
+    }
     return { addrs, addrsU, domains, domainsU, kept: [...kept], score: st.score || {}, subj: st.subj || [] };
   }
 
