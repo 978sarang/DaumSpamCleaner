@@ -106,6 +106,16 @@ window.DSC_DEFAULT_RULES = {
 
   // 흔한 최상위 도메인. 여기 없는 이상한 TLD(.zpq, .pih 등)는 스팸 신호
   knownTlds: ["com","net","org","edu","gov","int","mil","biz","pro","app","dev","art","bio","med","one","new","fit","eco","kim","ltd","inc","llc","law","ngo","onl","mba","cpa","vip","asia","info","health","media","news","email","online","global","world","group","center","club"],
+  // ---------- 제목+주소 결합 판정 (v1.7.0) ----------
+  // 주소 점수(한글·기호가 든 주소, 처음 보는 긴 도메인 끝, 무작위 문자열) + 제목 점수(이모지, 광고 단어, 스팸메일함 제목과 유사)
+  // 주소 2점↑ & 제목 1점↑, 또는 주소 1점 & 제목 3점↑ → 스팸 / 주소 1점 & 제목 2점, 또는 스팸 제목과 거의 같음 → 확인 필요
+  combo: {
+    koAdWords: "기회|혜택|할인|반값|특가|솔루션|활력|지속력|재충전|최저가|무료|증정|사은|주문|구매|마지막|서두르|한정|단독|상담|결제|대출|보험|투자|수익|당첨|이벤트|쿠폰|적립|특별|비밀|필독|확인하세요|놓치지|인생|역전|자신감|남성|여성|건강|다이어트|부작용|정품",
+    enAdWords: "\\b(deal|deals|save|saving|savings|offer|discount|free|limited|last chance|remodel(ing)?|insurance|coverage|quote|loan|debt|mortgage|solar|gift|gifts|shop|sale|bonus|exclusive|cash|earn|investors?|wealth|price|cheap|warranty|upgrade|heat|roof|window|bath(room)?|senior|seniors|lighter|gadget|kitchen)\\b",
+    // 4글자 이상 도메인 끝 중 정상으로 보는 것 (여기 없으면 '처음 보는 도메인')
+    longTlds: ["info","asia","name","mobi","coop","aero","jobs","travel","museum","school","academy","science","education","institute","events","today","agency","solutions","support","services","network","systems","digital","studio","design","report","reports","tech","store","life","live","team","link","page","site","space","website","cloud","software","company","foundation","university","cancer","care","clinic","doctor","hospital","healthcare","dental","surgery","training","health","media","news","email","online","global","world","group","center","club","shop","click","buzz","rest","monster"]
+  },
+
   // 무작위 하위 도메인이 잘 붙는 TLD
   suspiciousTlds: ["shop","xyz","top","click","buzz","rest","icu","sbs","cfd","lol","monster"],
 

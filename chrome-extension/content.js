@@ -115,6 +115,43 @@
     };
   }
 
+  // ---------- 제목+주소 결합 (v1.7.0) ----------
+  const ME_RE = /eom|keun|yong|\bky\b|978sarang|엄근용|근용/gi;
+  const EMO_G = /[\p{Extended_Pictographic}\u2600-\u27BF\u25A0-\u25FF\u2B00-\u2BFF]/gu;
+  function normSubj(s) {
+    return lc(s).replace(/^\s*((re|fw|fwd|회신|전달)\s*:\s*)+/i, "").replace(ME_RE, " ").replace(EMO_G, " ")
+      .replace(/[0-9]+/g, " ").replace(/[^\p{L}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  }
+  function bigrams(s) { const t = s.replace(/\s/g, ""); const o = new Set(); for (let i = 0; i < t.length - 1; i++) o.add(t.slice(i, i + 2)); return o; }
+  function jaccard(A, B) { if (!A.size || !B.size) return 0; let n = 0; for (const x of A) if (B.has(x)) n++; return n / (A.size + B.size - n); }
+  function makeCombo(R, subjList) {
+    const C = R.combo; if (!C) return null;
+    const KO = new RegExp(C.koAdWords, "g"), EN = new RegExp(C.enAdWords, "gi");
+    const known = new Set([...(R.knownTlds || []), ...(R.suspiciousTlds || []), ...(C.longTlds || [])]);
+    const db = (subjList || []).map((n) => bigrams(n)).filter((b) => b.size >= 5);
+    const rnd = (x) => x.length >= 6 && (/[bcdfghjklmnpqrstvwxz]{5,}/.test(x) || (/\d/.test(x) && /[a-z]/.test(x) && x.replace(/[^\d]/g, "").length >= 2));
+    return (m) => {
+      const addr = lc(m.from?.addr), subj = m.subject || "";
+      const [l = "", d = ""] = addr.split("@"); const lab = d.split("."); const tld = lab[lab.length - 1] || "";
+      let a = 0, s = 0, sim = 0; const w = [];
+      if (/[가-힣"'“”★☆♥]/.test(l) || /^-.+-$/.test(l.replace(/"/g, ""))) { a += 2; w.push("주소에 한글·기호"); }
+      if (tld.length >= 4 && !known.has(tld)) { a += 2; w.push("처음 보는 도메인 ." + tld); }
+      if (lab.length >= 3 && rnd(lab[0])) { a++; w.push("무작위 하위도메인"); }
+      else if (lab.length === 2 && rnd(lab[0])) { a++; w.push("무작위 도메인"); }
+      else if (rnd(l) && !/gmail|naver|daum|hanmail|outlook|hotmail|yahoo/.test(d)) { a++; w.push("무작위 주소"); }
+      if ((subj.match(EMO_G) || []).length) { s++; w.push("이모지"); }
+      const ad = (subj.match(KO) || []).length + (subj.match(EN) || []).length;
+      if (ad) { s += Math.min(2, ad); w.push("광고 단어"); }
+      const n = normSubj(subj);
+      if (db.length && n.replace(/\s/g, "").length >= 6) { const B = bigrams(n); for (const x of db) { const j = jaccard(B, x); if (j > sim) sim = j; } }
+      if (sim >= 0.75) { s += 2; w.push("스팸 제목과 유사"); } else if (sim >= 0.55) { s += 1; w.push("스팸 제목과 비슷"); }
+      let cat = "clean";
+      if ((a >= 2 && s >= 1) || (a >= 1 && s >= 3)) cat = "spam";
+      else if ((a >= 1 && s >= 2) || sim >= 0.75) cat = "ask";
+      return { cat, why: `제목+주소 결합 (주소 ${a}·제목 ${s}: ${w.join("·")})` };
+    };
+  }
+
   function makeClassifier(R, learned, sentTo) {
     const acad = makeAcademic(R.academic);
     const score = learned.score || {};
@@ -192,6 +229,7 @@
     };
     // 학습 결과 중 '불확실'한 주소·도메인 → 다른 규칙으로 정상일 때만 '확인 필요'
     const unsureA = new Set((learned.addrsU || []).map(lc)), unsureD = learned.domainsU || [];
+    const combo = makeCombo(R, learned.subj);
     return (m) => {
       const v = base(m);
       const addr = lc(m.from?.addr), dom = domainOf(addr);
@@ -199,6 +237,12 @@
       const sc = score[addr];
       if (v.cat === "spam" && sc && sc.ok >= 1 && sc.ok >= (sc.sp || 0) && !/^보류 주소/.test(v.why || ""))
         return { cat: "ask", why: `전에 정상으로 되돌린 주소 (정상 ${sc.ok} · 스팸 ${sc.sp || 0}) — ${v.why}` };
+      // 제목+주소 결합: 아직 정상·확인 필요인 메일만 (신뢰 발신처·보류·내가 연락하거나 정리한 사람은 제외)
+      if (combo && !v.sure && (v.cat === "clean" || v.cat === "ask") && !sentTo.has(addr) && !keptAddr.has(addr) && !allowAddr.has(addr)) {
+        const c = combo(m);
+        if (c.cat === "spam") return (sc && sc.ok >= 1) ? { cat: "ask", why: "전에 정상으로 되돌린 주소 — " + c.why } : c;
+        if (c.cat === "ask" && v.cat === "clean") return c;
+      }
       if (v.cat !== "clean" || v.sure) return v;
       if (sentTo.has(addr) || keptAddr.has(addr)) return v;
       if (unsureA.has(addr)) return { cat: "ask", why: "학습(불확실): 스팸메일함에 있던 주소" };
@@ -284,6 +328,7 @@
     const fa = new Set(st.forgot.addrs), fd = new Set(st.forgot.domains);
     const ids = new Set(st.accIds || []);
     const moved = new Set(st.moved || []);
+    const subj = st.subj || [];
     const baseCls = makeClassifier(R, { addrs: [], domains: [], kept: [] }, new Set());
     for (const m of spamMails) {
       const a = lc(m.from?.addr), d = domainOf(a);
@@ -293,6 +338,8 @@
       if (domMatch(d, R.protectDomains) || domMatch(d, R.allowDomains) || domMatch(d, R.trustedDomains || [])) continue;
       const sp = baseCls(m).cat === "spam" ? 1 : 0;
       if (!fa.has(a)) { const A = (acc.addrs[a] = acc.addrs[a] || { n: 0, sp: 0 }); A.n++; A.sp += sp; }
+      const ns = normSubj(m.subject || "");
+      if (ns.replace(/\s/g, "").length >= 6) subj.push(ns);
       if (!domMatch(d, R.freeMailDomains) && !domMatch(d, R.addressOnlyDomains)) {
         const r = rootDomain(d);
         if (!fd.has(r)) {
@@ -303,6 +350,7 @@
       }
     }
     st.accIds = [...ids].slice(-MAX_ACC);
+    st.subj = [...new Set(subj)].slice(-3000);          // 스팸 제목 (비교용, 최근 3000개)
     for (const k of ["addrs", "domains"]) {
       const keys = Object.keys(acc[k]);
       if (keys.length > MAX_ACC) for (const x of keys.slice(0, keys.length - MAX_ACC)) delete acc[k][x];
@@ -319,7 +367,7 @@
       (sureAddr(o) ? addrs : addrsU).push(a);
     }
     for (const [d, o] of Object.entries(acc.domains)) (sureDom(o) ? domains : domainsU).push(d);
-    return { addrs, addrsU, domains, domainsU, kept: [...kept], score: st.score || {} };
+    return { addrs, addrsU, domains, domainsU, kept: [...kept], score: st.score || {}, subj: st.subj || [] };
   }
 
   // ---------- 주소별 판단 점수 (v1.6.0) ----------
@@ -598,7 +646,11 @@
     const auto = last ? (last.error ? `⚠️ 마지막 자동 정리 오류: ${esc(last.error)}` :
       `마지막 자동 정리 ${new Date(last.t).toLocaleTimeString()} — 새 메일 ${last.fresh ?? 0}건 확인, 스팸메일함 ${last.moved}건`) :
       `${INTERVAL_MIN}분마다 최근 ${AUTO_DAYS}일 안에 온 새 메일만 정리합니다. 첫 실행을 기다리는 중…`;
-    status((msg ? msg + "<br>" : "") + auto + ` <small>· ${range}${st.end ? " (마지막 메일까지 완료)" : ""}</small>`);
+    const lb = await store.get("dsc_lastBackup");
+    const fresh = !st.acc && !st.seen && !(await store.get(STORE_KEY));
+    const tip = fresh ? `<br>💡 새로 설치했나요? 예전에 저장한 백업이 있으면 [규칙 관리] → [백업 파일 불러오기]로 학습 내용을 이어갈 수 있습니다.`
+      : (!lb || Date.now() - lb > 30 * 86400000) ? `<br><small>💾 학습 내용 백업을 권장합니다: [규칙 관리] → [백업 파일 저장] (${lb ? "마지막 " + new Date(lb).toLocaleDateString() : "아직 없음"})</small>` : "";
+    status((msg ? msg + "<br>" : "") + auto + ` <small>· ${range}${st.end ? " (마지막 메일까지 완료)" : ""}</small>` + tip);
     if (!state.rows.some((r) => r.cat === curTab) && curTab !== "log")
       curTab = ["spam", "ask", "hold"].find((c) => state.rows.some((r) => r.cat === c)) || curTab;
     render();
@@ -773,6 +825,72 @@
   setTimeout(runAuto, 20 * 1000);
   timer = setInterval(runAuto, INTERVAL_MIN * 60 * 1000);
 
+  // ---------- 백업·복원 (v1.7.0): 학습 내용을 파일로 저장 → 다시 설치해도 이어서 사용 ----------
+  const SCHEMA = 2;
+  const getAll = () => new Promise((r) => chrome.storage.local.get(null, r));
+  async function exportBackup() {
+    const data = await getAll();
+    delete data.dsc_lock;
+    const out = { app: "DaumSpamCleaner", schema: SCHEMA, version: chrome.runtime.getManifest().version, savedAt: new Date().toISOString(), data };
+    const blob = new Blob([JSON.stringify(out)], { type: "application/json" });
+    const a = document.createElement("a");
+    const d = new Date(); const pad2 = (n) => String(n).padStart(2, "0");
+    a.href = URL.createObjectURL(blob);
+    a.download = `DaumSpamCleaner_backup_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    await store.set("dsc_lastBackup", Date.now());
+  }
+  // 합치기: 목록은 합집합, 횟수·점수는 큰 값, 그 밖에는 백업에만 있는 값을 채움
+  const uniq = (a, b) => [...new Set([...(a || []), ...(b || [])])];
+  function mergeAcct(cur = {}, old = {}) {
+    const o = { ...old, ...cur };
+    for (const k of ["seen", "moved", "undone", "accIds", "subj"]) o[k] = uniq(old[k], cur[k]).slice(-30000);
+    o.forgot = { addrs: uniq(old.forgot?.addrs, cur.forgot?.addrs), domains: uniq(old.forgot?.domains, cur.forgot?.domains) };
+    const mx = (A = {}, B = {}) => {
+      const r = { ...A };
+      for (const [k, v] of Object.entries(B)) {
+        const x = r[k];
+        r[k] = !x ? v : { ...x, ...v, n: Math.max(x.n || 0, v.n || 0), sp: Math.max(x.sp || 0, v.sp || 0), ok: Math.max(x.ok || 0, v.ok || 0),
+          ...(x.a || v.a ? { a: uniq(x.a, v.a).slice(0, 5) } : {}), ...(x.f || v.f ? { f: v.f || x.f } : {}) };
+      }
+      return r;
+    };
+    const accO = normAcc({ acc: old.acc, ctx: old.ctx }), accC = normAcc({ acc: cur.acc, ctx: cur.ctx });
+    o.acc = { addrs: mx(accO.addrs, accC.addrs), domains: mx(accO.domains, accC.domains) };
+    o.score = mx(old.score, cur.score);
+    for (const [k, v] of Object.entries({ newest: "max", oldest: "min" })) {
+      const xs = [old[k], cur[k]].filter(Boolean).sort();
+      if (xs.length) o[k] = v === "max" ? xs[xs.length - 1] : xs[0];
+    }
+    return o;
+  }
+  async function importBackup(file) {
+    const j = JSON.parse(await file.text());
+    if (j.app !== "DaumSpamCleaner" || !j.data) throw new Error("다음 스팸 정리 백업 파일이 아닙니다");
+    const cur = await getAll(), old = j.data, out = {};
+    for (const k of Object.keys(old)) {
+      if (k === "dsc_lock") continue;
+      if (k.startsWith("dsc_acct_")) out[k] = mergeAcct(cur[k], old[k]);
+      else if (k === STORE_KEY) {
+        const a = cur[k] || {}, b = old[k] || {};
+        const r = { add: {}, rm: {} };
+        for (const kk of LIST_KEYS) {
+          const legacy = (x) => (Array.isArray(x?.[kk]) ? x[kk] : []);
+          r.add[kk] = uniq(uniq(b.add?.[kk], legacy(b)), a.add?.[kk]);
+          r.rm[kk] = uniq(b.rm?.[kk], a.rm?.[kk]).filter((x) => !r.add[kk].includes(x));
+        }
+        r.senderNamePattern = a.senderNamePattern || b.senderNamePattern;
+        out[k] = r;
+      } else if (k === "dsc_log" || k === "dsc_pending") {
+        const seenIds = new Set(); out[k] = [...(cur[k] || []), ...(old[k] || [])].filter((x) => x?.m?.id && !seenIds.has(x.m.id) && seenIds.add(x.m.id));
+        if (k === "dsc_log") out[k] = out[k].slice(0, 500);
+      } else if (!(k in cur)) out[k] = old[k];
+    }
+    await new Promise((r) => chrome.storage.local.set(out, r));
+    return { from: j.version, savedAt: j.savedAt };
+  }
+
   // ---------- 규칙 관리 ----------
   const FIELDS = [
     ["blockAddresses", "스팸 주소 (한 줄에 하나)"],
@@ -797,7 +915,10 @@
       `<label style="grid-column:1/-1">주소별 판단 점수 (주소 스팸횟수 정상점수) — 보류 칸에서 옮기면 스팸+1, 숨기면 정상+1, 스팸해제로 되돌리면 정상+2. 줄을 지우면 초기화
         <textarea data-score="1">${esc(Object.entries(stL.score || {}).map(([a, o]) => `${a} ${o.sp || 0} ${o.ok || 0}`).join("\n"))}</textarea></label>` +
       `<div><button id="dsc-rsave" class="dsc-pri">저장</button> <button id="dsc-rreset">기본값으로</button>
-      <span style="margin-left:24px"></span><button id="dsc-relearn">스팸메일함 다시 학습</button> <button id="dsc-seenreset">검사 기록 초기화</button></div>`;
+      <span style="margin-left:24px"></span><button id="dsc-relearn">스팸메일함 다시 학습</button> <button id="dsc-seenreset">검사 기록 초기화</button>
+      <span style="margin-left:24px"></span><button id="dsc-export">백업 파일 저장</button> <button id="dsc-import">백업 파일 불러오기</button>
+      <input type="file" id="dsc-importfile" accept=".json,application/json" hidden>
+      <small id="dsc-backupinfo"></small></div>`;
     box.hidden = false;
     box.querySelector("#dsc-rsave").onclick = async () => {
       box.querySelectorAll("textarea[data-k]").forEach((ta) => (R[ta.dataset.k] = ta.value.split("\n").map((s) => s.trim()).filter(Boolean)));
@@ -835,6 +956,15 @@
       await setSt(st);
       box.hidden = true;
       status("규칙을 저장했습니다. [검사 시작]을 다시 눌러 주세요.");
+    };
+    const lb = await store.get("dsc_lastBackup");
+    box.querySelector("#dsc-backupinfo").textContent = lb ? ` 마지막 백업: ${new Date(lb).toLocaleDateString()}` : " 아직 백업한 적 없음";
+    box.querySelector("#dsc-export").onclick = async () => { await exportBackup(); status("백업 파일을 다운로드 폴더에 저장했습니다. 확장프로그램을 다시 설치할 때 [백업 파일 불러오기]로 이어서 쓸 수 있습니다."); box.hidden = true; };
+    box.querySelector("#dsc-import").onclick = () => box.querySelector("#dsc-importfile").click();
+    box.querySelector("#dsc-importfile").onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      try { const r = await importBackup(f); box.hidden = true; status(`✅ 백업(v${esc(r.from)}, ${esc(r.savedAt ? new Date(r.savedAt).toLocaleDateString() : "")})을 지금 학습 내용과 합쳤습니다.`); }
+      catch (err) { status("⚠️ 불러오기 실패: " + esc(err.message)); }
     };
     box.querySelector("#dsc-relearn").onclick = async () => {
       try { const c = await getContext(true, status); const l = c.learned; status(`스팸메일함을 학습했습니다. 주소 확실 ${l.addrs.length} · 불확실 ${l.addrsU.length} / 도메인 확실 ${l.domains.length} · 불확실 ${l.domainsU.length}`); } catch (e) { status("⚠️ " + errMsg(e)); }
