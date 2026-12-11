@@ -139,6 +139,14 @@
       if (lab.length >= 3 && rnd(lab[0])) { a++; w.push("무작위 하위도메인"); }
       else if (lab.length === 2 && rnd(lab[0])) { a++; w.push("무작위 도메인"); }
       else if (rnd(l) && !/gmail|naver|daum|hanmail|outlook|hotmail|yahoo/.test(d)) { a++; w.push("무작위 주소"); }
+      // 표시 이름과 주소가 따로 노는 경우 (예: 이름 'NerveAlive', 주소 marydmarkley@scenydomowe.com)
+      const nm = (m.from?.name || "").replace(/["'“”]/g, "");
+      if (nm && !/[가-힣]/.test(nm)) {
+        const toks = nm.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+        const hay = (l + "." + d).replace(/[^a-z0-9]/g, "");
+        const productish = /[a-z][A-Z]|_|\d/.test(nm) || nm.split(/\s+/).length === 1;   // NerveAlive, Eye_Detox, A1c 같은 상품형 이름
+        if (toks.length && !toks.some((t) => hay.includes(t)) && productish) { a++; w.push("이름·주소 불일치"); }
+      }
       if ((subj.match(EMO_G) || []).length) { s++; w.push("이모지"); }
       const ad = (subj.match(KO) || []).length + (subj.match(EN) || []).length;
       if (ad) { s += Math.min(2, ad); w.push("광고 단어"); }
