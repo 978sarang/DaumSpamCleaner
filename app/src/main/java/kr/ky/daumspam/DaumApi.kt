@@ -66,14 +66,15 @@ object DaumApi {
         return m?.value?.lowercase() ?: ("h" + s.hashCode())
     }
 
-    fun list(folderId: String, offset: Int, limit: Int): List<Mail> {
+    /** 메일 목록 (다음 메일 웹이 받는 원본 JSON 그대로 — core.js 가 같은 형식을 씀) */
+    fun list(folderId: String, offset: Int, limit: Int): List<JSONObject> {
         val j = getJson("/v2/mails?offset=$offset&limit=$limit&folderId=$folderId")
         val arr = j.optJSONArray("mails") ?: return emptyList()
-        return (0 until arr.length()).map { parse(arr.getJSONObject(it)) }
+        return (0 until arr.length()).map { arr.getJSONObject(it) }
     }
 
-    fun listFolder(folderId: String, max: Int): List<Mail> {
-        val out = ArrayList<Mail>()
+    fun listFolder(folderId: String, max: Int): List<JSONObject> {
+        val out = ArrayList<JSONObject>()
         var off = 0
         while (off < max) {
             val lim = minOf(100, max - off)
@@ -85,29 +86,11 @@ object DaumApi {
         return out
     }
 
-    private fun parse(o: JSONObject): Mail {
-        val from = o.optJSONObject("from")
-        val to = ArrayList<String>()
-        when (val t = o.opt("to")) {
-            is JSONObject -> t.optString("addr").takeIf { it.isNotEmpty() }?.let { to += it }
-            is JSONArray -> for (i in 0 until t.length()) t.optJSONObject(i)?.optString("addr")?.takeIf { it.isNotEmpty() }?.let { to += it }
-        }
-        return Mail(
-            id = o.optString("id"),
-            folderId = o.optString("folderId"),
-            subject = o.optString("subject"),
-            name = from?.optString("name") ?: "",
-            addr = from?.optString("addr") ?: "",
-            recvTime = o.optString("recvTime"),
-            toAddrs = to,
-        )
-    }
-
-    /** 휴지통으로 이동 (복구 가능). 웹과 같은 /v2/mails/modify 사용 */
-    fun moveToTrash(ids: List<String>) {
+    /** 스팸메일함으로 이동 (v1.2.0부터, 이전에는 휴지통). 웹과 같은 /v2/mails/modify 사용 */
+    fun moveToSpam(ids: List<String>) {
         for (chunk in ids.chunked(50)) {
             val idsJson = JSONArray(chunk).toString()
-            val form = "mailIds=" + URLEncoder.encode(idsJson, "UTF-8") + "&moveToFolderId=TRASH"
+            val form = "mailIds=" + URLEncoder.encode(idsJson, "UTF-8") + "&moveToFolderId=SPAM"
             var c = open("/v2/mails/modify", "POST")
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
@@ -118,11 +101,11 @@ object DaumApi {
                 c = open("/v2/mails/modify", "POST")
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
-                val body = JSONObject().put("mailIds", idsJson).put("moveToFolderId", "TRASH").toString()
+                val body = JSONObject().put("mailIds", idsJson).put("moveToFolderId", "SPAM").toString()
                 c.outputStream.use { it.write(body.toByteArray()) }
                 code = c.responseCode
                 if (code == 401 || code in 300..399) throw LoginRequiredException()
-                if (code !in 200..299) throw Exception("휴지통 이동 실패 (HTTP $code)")
+                if (code !in 200..299) throw Exception("스팸메일함 이동 실패 (HTTP $code)")
             }
         }
     }

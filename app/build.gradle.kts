@@ -11,26 +11,31 @@ android {
         applicationId = "kr.ky.daumspam"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "1.2.0"
     }
 
-    // 비공개 서명 키: release.p12 는 암호화돼 있고, 비밀번호는 GitHub Secrets(SIGNING_PASSWORD)에만 있음
-    val signingPassword: String? = System.getenv("SIGNING_PASSWORD")
+    // 서명: 공개 debug 키 (개인용). v1.0.x 와 같은 키라 기존 앱 위에 덮어 설치됩니다.
     signingConfigs {
-        create("release") {
-            storeFile = file("release.p12")
-            storeType = "PKCS12"
-            storePassword = signingPassword
-            keyAlias = "daumspam"
-            keyPassword = signingPassword
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            if (!signingPassword.isNullOrEmpty()) signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName("debug")   // 디버그 기능은 끄고, 같은 키로 서명
+        }
+    }
+
+    // 판정·학습 코드는 PC 확장프로그램 폴더의 rules.js, core.js 를 그대로 앱에 넣어 씀
+    sourceSets {
+        getByName("main") {
+            assets.srcDirs("src/main/assets", "build/coreAssets")
         }
     }
     lint {
@@ -47,7 +52,13 @@ android {
     }
 }
 
+// chrome-extension/rules.js, core.js → 앱 assets (한 곳에서 고치면 PC·앱 둘 다 반영)
+val copyCore by tasks.registering(Copy::class) {
+    from("../chrome-extension") { include("rules.js", "core.js") }
+    into(layout.buildDirectory.dir("coreAssets"))
+}
+tasks.named("preBuild") { dependsOn(copyCore) }
+
 dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
-    testImplementation("junit:junit:4.13.2")
 }

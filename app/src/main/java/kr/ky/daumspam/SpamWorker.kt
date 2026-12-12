@@ -29,7 +29,7 @@ class SpamWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
             val r = Cleaner(applicationContext).runAuto()
             store.loginNotified = false
             if (r.ask + r.hold > 0) Notifier.notify(applicationContext, 1,
-                "확인할 메일 ${r.ask + r.hold}건", "확인 필요 ${r.ask}건 · 보류 ${r.hold}건" + if (r.spam > 0) " · 스팸 ${r.spam}건 휴지통" else "")
+                "확인할 메일 ${r.ask + r.hold}건", "확인 필요 ${r.ask}건 · 보류 ${r.hold}건" + if (r.spam > 0) " · 스팸 ${r.spam}건 스팸메일함" else "")
             Result.success()
         } catch (e: LoginRequiredException) {
             store.setLast(0, 0, e.message)

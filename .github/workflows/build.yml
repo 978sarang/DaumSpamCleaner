@@ -3,7 +3,7 @@ name: Build APK
 on:
   push:
     branches: [main]
-    paths-ignore: ['chrome-extension/**']
+    paths-ignore: ['chrome-extension/설치방법.txt', 'chrome-extension/panel.css', 'chrome-extension/content.js', 'chrome-extension/manifest.json']
   workflow_dispatch: {}
 
 permissions:
@@ -14,14 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check signing secret
-        env:
-          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: |
-          if [ -z "$SIGNING_PASSWORD" ]; then
-            echo "::error::GitHub Settings → Secrets and variables → Actions 에 SIGNING_PASSWORD 를 등록해 주세요."
-            exit 1
-          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Test shared rules (core.js)
+        run: node tests/core.test.js
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -29,10 +26,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Unit tests + build signed release APK
-        env:
-          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: gradle testDebugUnitTest assembleRelease --no-daemon
+      - name: Build APK
+        run: gradle assembleRelease --no-daemon
       - name: Rename APK with version
         id: ver
         run: |

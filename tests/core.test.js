@@ -1,0 +1,65 @@
+// 공통 판정·학습(core.js)과 앱 연결(glue.js) 시험 — CI에서 APK 빌드 전에 실행
+const fs = require("fs"), path = require("path");
+const root = path.join(__dirname, "..");
+global.window = globalThis;
+for (const f of ["chrome-extension/rules.js", "chrome-extension/core.js", "app/src/main/assets/glue.js"])
+  (0, eval)(fs.readFileSync(path.join(root, f), "utf8"));
+const C = window.DSC_CORE;
+let fail = 0;
+const ok = (cond, msg) => { console.log((cond ? "OK  " : "FAIL") + " " + msg); if (!cond) fail++; };
+const M = (id, n, a, s, f = "INBOX") => ({ id, folderId: f, recvTime: "20261210120000", from: { name: n, addr: a }, subject: s });
+
+// 1) 판정
+const R = C.rulesFromSaved({});
+const st = {};
+C.learnScored(st, [M("s1", "", "x@y.com", "Dosimetric parameter determination for cervical brachytherapy", "SPAM"),
+  M("s2", "A", "a1@bulk.net", "hi", "SPAM"), M("s3", "B", "a2@bulk.net", "hi", "SPAM"), M("s4", "C", "a3@bulk.net", "hi", "SPAM"),
+  M("s5", "Kim Lee", "twice@plain.com", "hello", "SPAM"), M("s6", "Kim Lee", "twice@plain.com", "hello again", "SPAM")], R);
+const L = C.deriveLearned(st, new Set(["colleague@hospital.com", "no-reply@koreanair.com"]), new Set(["kim@naver.com"]));
+L.score = { "promo@snubh.org": { sp: 3, ok: 0 }, "notice@snubh.org": { sp: 0, ok: 2 }, "deals@shop.com": { sp: 0, ok: 2 } };
+const c = C.makeClassifier(R, L, new Set(["kim@naver.com"]));
+const cases = [
+  ["", '"-확실상담-"@nuyxbwb.gmvesm', "🏜🚗 현장공개 안전 결제 시스템, 기회를 잡으세요", "spam"],
+  ["가 예돈", "x@abc.com", "◆◆정품비아그라 1+1 / 당일발송", "spam"],
+  ["김철수", "kim2@naver.com", "다음주 회의 일정 문의", "ask"],
+  ["김철수", "kim@naver.com", "회의", "clean"],
+  ["우지연", "02998@snuh.org", "정례회의 안건", "hold"],
+  ["홍보팀", "promo@snubh.org", "홍보", "spam"],
+  ["교육팀", "notice@snubh.org", "공지", "clean"],
+  ["대한암학회", "cancer@cancer.or.kr", "학술대회 초록접수", "clean"],
+  ["Journal Editorial Office", "editor@journoa.com", "Invitation to join our Editorial Board - Eom KY", "spam"],
+  ["ASCO Annual Meeting", "info@omicsonline.org", "Invitation to summit", "spam"],
+  ["Therapeutic Advances", "onbehalfof@manuscriptcentral.com", "Invitation to peer review article", "clean"],
+  ["Amelia", "cancer@scienresoap.com", "Dosimetric parameter determination for cervical brachytherapy", "ask"],
+  ["Z", "b9@bulk.net", "yo", "spam"],
+  ["Kim Lee", "twice@plain.com", "new", "spam"],
+  ["Korean Air Sky", "no-reply@koreanair.com", "[대한항공] 마일리지 사용 내역 안내", "clean"],
+  ["Promo", "deals@shop.com", "(광고) 특가", "ask"],
+  ["Promo", "deals@ab3x9kqz.com", "🔥 Limited offer: save 50% today", "spam"],
+  ["Newsletter", "news@company.com", "이번 주 소식", "clean"],
+];
+for (const [n, a, s, exp] of cases) { const v = c(M("t", n, a, s)); ok(v.cat === exp, `${a} → ${v.cat} (기대 ${exp}) ${v.why || ""}`); }
+
+// 2) 앱 연결(glue.js): Android.input() 흉내
+const call = (op, input) => { window.Android = { input: () => JSON.stringify(input) }; const r = JSON.parse(window.DSC_APP(op)); if (!r.ok) throw new Error(r.error); return r.v; };
+let s2 = call("learn", { saved: {}, st: {}, spamMails: [M("q1", "", "spam@bad.info", "Call for Papers", "SPAM")] });
+ok(s2.acc && s2.acc.addrs["spam@bad.info"], "glue learn: 주소 학습");
+const cl = call("classify", { saved: {}, st: s2, kept: [], sentTo: [], mails: [M("n1", "Editorial", "editor@newjournal.info", "Submit your manuscript - special issue")] });
+ok(cl.rows.length === 1 && cl.rows[0].cat === "spam" && cl.rows[0].m.from.addr, "glue classify: 스팸 판정, slim 메일");
+s2 = call("markSeen", { st: s2, mails: [M("n1", "", "", "")], patch: { oldestOff: 3 } });
+ok(s2.seen.includes("n1") && s2.oldestOff === 3, "glue markSeen");
+const cl2 = call("classify", { saved: {}, st: s2, kept: [], sentTo: [], mails: [M("n1", "Editorial", "editor@newjournal.info", "Submit your manuscript")] });
+ok(cl2.rows.length === 0 && cl2.fresh === 0, "glue classify: 검사한 메일은 건너뜀");
+s2 = call("moved", { st: s2, ids: ["n9"] });
+const un = call("undo", { saved: { add: { blockAddresses: ["back@x.com"] }, rm: {} }, st: s2, mails: [M("n9", "", "back@x.com", "", "INBOX")] });
+ok(un.n === 1 && un.st.score["back@x.com"].ok === 2 && !un.saved.add.blockAddresses.includes("back@x.com"), "glue undo: 되돌림 감지 → 정상 +2, 스팸 주소 해제");
+const sv = call("choice", { saved: {}, addr: "P1@naver.com", spam: false });
+ok(sv.add.allowAddresses.includes("p1@naver.com"), "glue choice: 정상 주소로 기억");
+const mg = call("mergeBackup", { cur: { "dsc_acct_a@daum.net": { acc: { addrs: { "x@y.com": { n: 1, sp: 0 } }, domains: {} } } },
+  old: { "dsc_acct_a@daum.net": { acc: { addrs: { "x@y.com": { n: 3, sp: 1 }, "old@z.com": { n: 1, sp: 0 } }, domains: {} } }, "dsc_rules_v1": { add: { blockAddresses: ["m@b.com"] }, rm: {} } } });
+ok(mg["dsc_acct_a@daum.net"].acc.addrs["x@y.com"].n === 3 && mg["dsc_acct_a@daum.net"].acc.addrs["old@z.com"] && mg["dsc_rules_v1"].add.blockAddresses.includes("m@b.com"), "glue mergeBackup: PC 백업 합치기");
+const lr = call("learned", { st: s2 });
+ok(Array.isArray(lr.addrs) && Array.isArray(lr.domainsU), "glue learned");
+
+console.log(fail ? `\n${fail}개 실패` : "\n모두 통과");
+process.exit(fail ? 1 : 0);

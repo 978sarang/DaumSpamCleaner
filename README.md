@@ -15,7 +15,18 @@ PC Chrome 확장프로그램과 같은 규칙으로, 휴대폰에서 다음(Daum
    - 서울대·분당서울대병원·관공서 → 보류 (알림)
 4. 2주 이전 메일은 **이전 메일 300/1000/3000건** 버튼으로 이어서 검사 → 확인 후 휴지통으로
 
-## 구조
+## 구조 (v1.2.0부터)
+판정·학습 로직은 `chrome-extension/rules.js`, `chrome-extension/core.js` 한 곳에만 있고,
+PC 확장프로그램과 휴대폰 앱이 같은 코드를 씁니다. 앱은 빌드할 때 두 파일을 assets로 복사해 화면 없는 WebView에서 실행합니다.
+백업 파일 형식도 같아서 PC ↔ 앱 사이에 학습 내용을 옮길 수 있습니다.
+
+- `tests/core.test.js` — 공통 규칙 시험 (CI에서 APK 빌드 전에 실행)
+- `app/src/main/assets/glue.js` — 앱 ↔ core.js 연결
+- `JsEngine.kt` — WebView에서 rules.js·core.js·glue.js 실행
+- `Cleaner.kt` — 자동 정리(15분)·이전 메일 검사·목록 처리·백업 (확장프로그램 content.js 와 같은 흐름)
+- `DaumApi.kt` — 다음 메일 목록·이동 API (앱 안 로그인 쿠키)
+
+## 예전 구조
 - `Classifier.kt` / `Rules.kt` — 판정 로직과 기본 규칙 (PC 확장프로그램 content.js / rules.js와 동일)
 - `DaumApi.kt` — 다음 메일 웹이 쓰는 목록·이동 API (앱 안 로그인 쿠키 사용)
 - `Cleaner.kt` — 새 메일만 이어서 정리, 이전 메일 이어서 검사, 검사 기록
