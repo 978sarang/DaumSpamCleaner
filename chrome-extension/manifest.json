@@ -8,7 +8,7 @@
   "content_scripts": [
     {
       "matches": ["https://mail.daum.net/*"],
-      "js": ["rules.js", "content.js"],
+      "js": ["rules.js", "core.js", "content.js"],
       "css": ["panel.css"],
       "run_at": "document_idle"
     }
