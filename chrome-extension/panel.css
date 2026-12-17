@@ -40,3 +40,14 @@
 .dsc-note{grid-column:1/-1;color:#667;font-size:12px}
 .dsc-ask input{margin-right:4px}
 .dsc-c-spam{color:#c0392b}.dsc-c-ask{color:#e67e22}.dsc-c-hold{color:#7f8c8d}.dsc-c-clean{color:#02a07a}
+.dsc-statwrap{padding:4px 0}
+.dsc-period{border:1px solid #e3e7ef;border-radius:10px;padding:8px 12px;margin:8px 0}
+.dsc-period h4{margin:2px 0 6px;color:#1E2761;font-size:14px}
+.dsc-pies{display:flex;gap:24px;flex-wrap:wrap}
+.dsc-pie{min-width:420px}
+.dsc-pie-t{color:#028090;font-size:12px;font-weight:700;margin-bottom:4px}
+.dsc-pie-b{display:flex;gap:14px;align-items:center}
+.dsc-leg div{margin:3px 0;font-size:12px}
+.dsc-leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.dsc-leg small{color:#889}
+.dsc-statline{font-size:12px;color:#445;margin-top:4px}

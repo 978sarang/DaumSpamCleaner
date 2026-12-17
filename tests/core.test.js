@@ -60,6 +60,15 @@ ok(sv.add.allowAddresses.includes("p1@naver.com"), "glue choice: 정상 주소�
 const mg = call("mergeBackup", { cur: { "dsc_acct_a@daum.net": { acc: { addrs: { "x@y.com": { n: 1, sp: 0 } }, domains: {} } } },
   old: { "dsc_acct_a@daum.net": { acc: { addrs: { "x@y.com": { n: 3, sp: 1 }, "old@z.com": { n: 1, sp: 0 } }, domains: {} } }, "dsc_rules_v1": { add: { blockAddresses: ["m@b.com"] }, rm: {} } } });
 ok(mg["dsc_acct_a@daum.net"].acc.addrs["x@y.com"].n === 3 && mg["dsc_acct_a@daum.net"].acc.addrs["old@z.com"] && mg["dsc_rules_v1"].add.blockAddresses.includes("m@b.com"), "glue mergeBackup: PC 백업 합치기");
+// 통계
+let sx = call("statsJudged", { st: {}, judged: [{ cat: "spam" }, { cat: "clean" }, { cat: "clean" }] });
+sx = call("statsBump", { st: sx, field: "autoMoved", n: 1 });
+const todayLog = [{ t: Date.now() - 40 * 86400000, how: "자동", m: { id: "z" } }];
+sx.stats.start = Date.now() - 1000;
+const sm = call("statsSummary", { st: sx, log: todayLog, days: 30 }).summary;
+ok(sm.recent.judged === 3 && sm.recent.clean === 2 && sm.recent.autoMoved === 1 && sm.all.autoMoved === 2, "glue stats: 판정·이동 집계, 예전 기록은 전체에만");
+const sf = window.DSC_CORE.statsSpamFolder({ moved: ["p1"] }, [{ id: "p1", whySpam: "USER", recvTime: "20261210120000" }, { id: "p2", whySpam: "USER", recvTime: "20261210120000" }, { id: "p3", whySpam: "FILTER", recvTime: "20261210120000" }, { id: "p2", whySpam: "USER", recvTime: "20261210120000" }]);
+ok(sf.stats.days["20261210"].userDaum === 1 && sf.stats.days["20261210"].daumFilter === 1, "stats: 다음 메일 직접(프로그램이 옮긴 것·중복 제외)·필터 구분");
 const lr = call("learned", { st: s2 });
 ok(Array.isArray(lr.addrs) && Array.isArray(lr.domainsU), "glue learned");
 

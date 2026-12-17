@@ -248,6 +248,7 @@
     const moved = new Set(st.moved || []);
     const subj = st.subj || [];
     const baseCls = makeClassifier(R, { addrs: [], domains: [], kept: [] }, new Set());
+    statsSpamFolder(st, spamMails);
     for (const m of spamMails) {
       const a = lc(m.from?.addr), d = domainOf(a);
       if (!a || !m.id || ids.has(m.id)) continue;
@@ -326,6 +327,7 @@
       if (R.blockAddresses.length !== before) changed = true;
     }
     st.undone = [...undone].slice(-30000);
+    statsBump(st, "undo", back.length);
     return { n: back.length, rulesChanged: changed };
   }
 
@@ -385,6 +387,13 @@
     const accO = normAcc({ acc: old.acc, ctx: old.ctx }), accC = normAcc({ acc: cur.acc, ctx: cur.ctx });
     o.acc = { addrs: mx(accO.addrs, accC.addrs), domains: mx(accO.domains, accC.domains) };
     o.score = mx(old.score, cur.score);
+    if (old.stats || cur.stats) {
+      const days = {};
+      for (const src of [old.stats?.days || {}, cur.stats?.days || {}])
+        for (const [d, v] of Object.entries(src)) { const t = (days[d] = days[d] || {}); for (const [k, n] of Object.entries(v)) t[k] = Math.max(t[k] || 0, n); }
+      o.stats = { days, ids: uniq(old.stats?.ids, cur.stats?.ids).slice(-30000), backfilled: !!(old.stats?.backfilled || cur.stats?.backfilled),
+        start: Math.min(old.stats?.start || Infinity, cur.stats?.start || Infinity) === Infinity ? Date.now() : Math.min(old.stats?.start || Infinity, cur.stats?.start || Infinity) };
+    }
     for (const [k, v] of Object.entries({ newest: "max", oldest: "min" })) {
       const xs = [old[k], cur[k]].filter(Boolean).sort();
       if (xs.length) o[k] = v === "max" ? xs[xs.length - 1] : xs[0];
@@ -408,11 +417,77 @@
     return limit ? out.slice(0, limit) : out;
   }
 
+  // ---------- 통계 (v1.10.0) ----------
+  // st.stats = { days: { "YYYYMMDD": { 항목: 수 } }, ids: [다음 메일 스팸메일함에서 센 메일 ID] }
+  //  judged·spam·ask·hold·clean : 프로그램이 새 메일을 판정한 결과
+  //  autoMoved                  : 프로그램이 스팸메일함으로 옮긴 수
+  //  userPanel                  : KY가 패널·앱에서 직접 스팸으로 옮긴 수
+  //  userDaum                   : KY가 다음 메일에서 직접 스팸으로 옮기거나 신고한 수 (whySpam=USER, 프로그램이 옮긴 것 제외)
+  //  userOk                     : KY가 '확인 필요'에서 정상으로 고른 수,  undo: 프로그램이 옮긴 메일을 되돌린 수
+  //  daumFilter                 : 다음 메일 자체 필터·스팸클리너가 거른 수
+  const STAT_KEYS = ["judged", "spam", "ask", "hold", "clean", "autoMoved", "userPanel", "userDaum", "userOk", "undo", "daumFilter"];
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const dayOf = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+  function statsBump(st, field, n, day) {
+    if (!n) return st;
+    st.stats = st.stats || { days: {}, ids: [], start: Date.now() };
+    const k = day || dayOf(new Date());
+    const d = (st.stats.days[k] = st.stats.days[k] || {});
+    d[field] = (d[field] || 0) + n;
+    return st;
+  }
+  function statsJudged(st, judged, day) {
+    statsBump(st, "judged", judged.length, day);
+    for (const c of ["spam", "ask", "hold", "clean"]) statsBump(st, c, judged.filter((j) => j.cat === c).length, day);
+    return st;
+  }
+  // 스팸메일함: KY가 직접 넣은 것(USER)과 다음 필터가 거른 것을 받은 날짜 기준으로 셈 (한 번만)
+  function statsSpamFolder(st, spamMails) {
+    st.stats = st.stats || { days: {}, ids: [], start: Date.now() };
+    const ids = new Set(st.stats.ids || []), moved = new Set(st.moved || []);
+    for (const m of spamMails) {
+      if (!m.id || ids.has(m.id) || moved.has(m.id)) continue;
+      const w = m.whySpam;
+      const field = w === "USER" ? "userDaum" : (w === "FILTER" || w === "CLEANER") ? "daumFilter" : null;
+      if (!field) continue;
+      ids.add(m.id);
+      statsBump(st, field, 1, (m.recvTime || "").slice(0, 8) || undefined);
+    }
+    st.stats.ids = [...ids].slice(-30000);
+    return st;
+  }
+  // 예전 처리 기록(dsc_log)에서 자동/직접 이동 수를 한 번 채워 넣음
+  function statsBackfillLog(st, log) {
+    st.stats = st.stats || { days: {}, ids: [], start: Date.now() };
+    if (st.stats.backfilled) return st;
+    const start = st.stats.start || Date.now();
+    for (const x of log || []) {
+      if (!x || !x.t || x.t >= start) continue;      // 통계를 세기 시작한 뒤의 기록은 이미 셌음
+      const field = /자동/.test(x.how || "") ? "autoMoved" : /직접/.test(x.how || "") ? "userPanel" : null;
+      if (field) statsBump(st, field, 1, dayOf(new Date(x.t)));
+    }
+    st.stats.backfilled = true;
+    return st;
+  }
+  // 최근 days일과 전체 합계
+  function statsSummary(st, days) {
+    const all = {}, recent = {};
+    for (const k of STAT_KEYS) { all[k] = 0; recent[k] = 0; }
+    const from = dayOf(new Date(Date.now() - ((days || 30) - 1) * 86400000));
+    let first = "";
+    for (const [day, d] of Object.entries((st.stats && st.stats.days) || {})) {
+      if (!first || day < first) first = day;
+      for (const k of STAT_KEYS) { all[k] += d[k] || 0; if (day >= from) recent[k] += d[k] || 0; }
+    }
+    return { recent, all, from, first };
+  }
+
   G.DSC_CORE = {
     DEF, LIST_KEYS, rulesFromSaved, savedFromRules,
     lc, domainOf, domMatch, rootDomain, isKoreanName, normSubj, makeAcademic, makeCombo, makeClassifier, learnFromSpam,
     MAX_ACC, normAcc, learnScored, sureAddr, sureDom, deriveLearned,
     bumpScorePure, detectUndoPure, classifyRows, markSeenPure, rememberMovedPure, slim,
+    STAT_KEYS, statsBump, statsJudged, statsSpamFolder, statsBackfillLog, statsSummary,
     uniq, mergeAcct, mergeSaved, mergeItems,
   };
 })(typeof window !== "undefined" ? window : globalThis);

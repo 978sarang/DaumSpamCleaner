@@ -90,6 +90,14 @@
       return out;
     },
 
+    // 통계 (core.js 와 같은 방식)
+    statsJudged: ({ st, judged }) => C.statsJudged(st, judged || []),
+    statsBump: ({ st, field, n }) => C.statsBump(st, field, n || 0),
+    statsSummary: ({ st, log, days }) => {
+      if (!st.stats || !st.stats.backfilled) C.statsBackfillLog(st, log || []);   // 예전 처리 기록 한 번 반영
+      return { st, summary: C.statsSummary(st, days || 30) };
+    },
+
     ping: () => ({ ok: true, rules: Object.keys(C.DEF).length, day: DAY }),
   };
 

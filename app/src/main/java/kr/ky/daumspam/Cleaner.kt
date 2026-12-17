@@ -63,7 +63,9 @@ class Cleaner(context: Context) {
     private fun classify(account: String, mails: List<JSONObject>, how: String): Pair<List<JSONObject>, Int> {
         val (kept, sentTo) = context(account, false)
         val r = js.obj("classify", "saved" to store.saved(), "st" to store.acct(account), "kept" to kept, "sentTo" to sentTo, "mails" to arr(mails))
-        store.addRecent(r.optJSONArray("judged") ?: JSONArray(), how)
+        val judged = r.optJSONArray("judged") ?: JSONArray()
+        store.addRecent(judged, how)
+        store.saveAcct(account, js.obj("statsJudged", "st" to store.acct(account), "judged" to judged))
         val rows = r.getJSONArray("rows")
         return Pair((0 until rows.length()).map { rows.getJSONObject(it) }, r.optInt("fresh"))
     }
@@ -78,6 +80,19 @@ class Cleaner(context: Context) {
         DaumApi.moveToSpam(ids)
         store.saveAcct(account, js.obj("moved", "st" to store.acct(account), "ids" to JSONArray(ids)))
         store.addLog(rows, how)
+        stat(account, if (how.startsWith("자동")) "autoMoved" else "userPanel", rows.size)
+    }
+
+    private fun stat(account: String, field: String, n: Int) {
+        if (n > 0) store.saveAcct(account, js.obj("statsBump", "st" to store.acct(account), "field" to field, "n" to n))
+    }
+
+    /** 통계: 최근 30일과 전체 (예전 처리 기록은 처음 한 번 반영) */
+    fun stats(): JSONObject = synchronized(LOCK) {
+        val a = store.lastAccount.ifEmpty { account() }
+        val r = js.obj("statsSummary", "st" to store.acct(a), "log" to store.log(), "days" to 30)
+        store.saveAcct(a, r.getJSONObject("st"))
+        r.getJSONObject("summary")
     }
 
     // ---------- 자동 정리 ----------
@@ -178,6 +193,7 @@ class Cleaner(context: Context) {
         val account = account()
         choice(items, false)
         bump(account, items, "ok")
+        stat(account, "userOk", items.size)
         store.dropPending(items.map { it.getJSONObject("m").optString("id") })
     }
 

@@ -59,7 +59,7 @@
   // ---------- 판정·학습: core.js (PC·앱 공통) ----------
   const { LIST_KEYS, rulesFromSaved, savedFromRules, lc, domainOf, domMatch, rootDomain, normSubj, makeClassifier, learnFromSpam,
     MAX_ACC, normAcc, learnScored, deriveLearned, bumpScorePure, detectUndoPure, classifyRows, markSeenPure, rememberMovedPure,
-    slim, uniq, mergeAcct, mergeSaved, mergeItems } = window.DSC_CORE;
+    slim, uniq, mergeAcct, mergeSaved, mergeItems, statsBump, statsJudged, statsBackfillLog, statsSummary } = window.DSC_CORE;
 
   // ---------- 공통: 검사 ----------
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -222,6 +222,9 @@
     for (const r of rows) log.unshift({ t, how, why: r.why, m: slim(r.m) });
     await store.set("dsc_log", log.slice(0, 500));
   }
+  // 통계 기록 (core.js 의 statsBump/statsJudged 를 계정 상태에 적용)
+  async function stat(fn) { const st = await getSt(); fn(st); await setSt(st); }
+
   // 최근 판정 (정상 포함, 최근 300통) — 빠지는 메일이 없는지 확인용
   async function addRecent(judged, how) {
     if (!judged || !judged.length) return;
@@ -249,12 +252,14 @@
   async function process(mails, how, say) {
     const { rows, fresh, learned, judged } = await classify(mails, say);
     await addRecent(judged, how);
+    await stat((st) => statsJudged(st, judged));
     const spam = rows.filter((r) => r.cat === "spam");
     if (spam.length) {
       say && say(`스팸메일함으로 옮기는 중… (${spam.length}건)`);
       await moveToSpam(spam.map((r) => r.m.id));
       await rememberMoved(spam.map((r) => r.m.id));
       await addLog(spam, how);
+      await stat((st) => statsBump(st, "autoMoved", spam.length));
     }
     await addPending(rows.filter((r) => r.cat !== "spam"));
     return { fresh, spam: spam.length, ask: rows.filter((r) => r.cat === "ask").length, hold: rows.filter((r) => r.cat === "hold").length, learned };
@@ -369,11 +374,47 @@
     render();
   }
 
+  // ---------- 파이차트 (SVG) ----------
+  const PIE_JUDGE = [["spam", "스팸 (자동 이동)", "#c0392b"], ["ask", "확인 필요", "#e67e22"], ["hold", "보류", "#95a5a6"], ["clean", "정상", "#02C39A"]];
+  const PIE_WHO = [["autoMoved", "프로그램 (자동)", "#1E2761"], ["userPanel", "KY — 패널·앱에서", "#028090"], ["userDaum", "KY — 다음 메일에서 직접", "#02C39A"], ["daumFilter", "다음 메일 자체 필터", "#bdc3c7"]];
+  function pieSvg(parts, size = 150) {
+    const total = parts.reduce((a, p) => a + p.v, 0);
+    const r = size / 2 - 4, c = size / 2;
+    if (!total) return `<svg width="${size}" height="${size}"><circle cx="${c}" cy="${c}" r="${r}" fill="#eef1f5"/><text x="${c}" y="${c + 4}" text-anchor="middle" font-size="12" fill="#889">없음</text></svg>`;
+    let a0 = -Math.PI / 2, out = "";
+    for (const p of parts) {
+      if (!p.v) continue;
+      const a1 = a0 + (p.v / total) * Math.PI * 2;
+      if (p.v === total) out += `<circle cx="${c}" cy="${c}" r="${r}" fill="${p.color}"/>`;
+      else {
+        const large = a1 - a0 > Math.PI ? 1 : 0;
+        out += `<path d="M${c},${c} L${(c + r * Math.cos(a0)).toFixed(2)},${(c + r * Math.sin(a0)).toFixed(2)} A${r},${r} 0 ${large} 1 ${(c + r * Math.cos(a1)).toFixed(2)},${(c + r * Math.sin(a1)).toFixed(2)} Z" fill="${p.color}" stroke="#fff" stroke-width="1.5"/>`;
+      }
+      a0 = a1;
+    }
+    return `<svg width="${size}" height="${size}">${out}<circle cx="${c}" cy="${c}" r="${r * 0.52}" fill="#fff"/><text x="${c}" y="${c + 5}" text-anchor="middle" font-size="15" font-weight="700" fill="#1E2761">${total.toLocaleString()}</text></svg>`;
+  }
+  function pieBlock(title, defs, sum) {
+    const parts = defs.map(([k, label, color]) => ({ k, label, color, v: sum[k] || 0 }));
+    const total = parts.reduce((a, p) => a + p.v, 0);
+    return `<div class="dsc-pie"><div class="dsc-pie-t">${title}</div><div class="dsc-pie-b">${pieSvg(parts)}<div class="dsc-leg">` + parts.map((p) =>
+      `<div><i style="background:${p.color}"></i>${p.label} <b>${p.v.toLocaleString()}</b> <small>${total ? Math.round((p.v / total) * 100) : 0}%</small></div>`).join("") + `</div></div></div>`;
+  }
+  function statsHtml(S) {
+    const f = (d) => d ? `${d.slice(0, 4)}.${d.slice(4, 6)}.${d.slice(6, 8)}` : "";
+    const period = (label, sum) => `<div class="dsc-period"><h4>${label}</h4><div class="dsc-pies">` +
+      pieBlock("새 메일 판정 결과", PIE_JUDGE, sum) + pieBlock("스팸을 누가 판정했나", PIE_WHO, sum) + `</div>` +
+      `<div class="dsc-statline">KY님이 정상으로 판정: 확인 필요에서 [정상] ${sum.userOk.toLocaleString()} · 스팸해제로 되돌림 ${sum.undo.toLocaleString()}</div></div>`;
+    return `<div class="dsc-statwrap">` + period(`최근 30일 (${f(S.from)}~)`, S.recent) + period(`전체 (${f(S.first) || "기록 시작"}~)`, S.all) +
+      `<div class="dsc-note">· 새 메일 판정 결과는 v1.10.0부터 셉니다. 자동·직접 이동 수는 이전 처리 기록에서, 다음 메일에서 직접 옮긴 수와 자체 필터 수는 스팸메일함에 남아 있는 메일에서 가져왔습니다(받은 날짜 기준).<br>· '다음 메일에서 직접'은 스팸메일함 기록상 KY님이 옮기거나 신고한 메일이며, 프로그램이 옮긴 메일은 빼고 셉니다.</div></div>`;
+  }
+
   const CATS = [
     ["spam", "스팸", "이전 메일 검사에서 찾은 스팸 — 체크된 메일만 스팸메일함으로 옮깁니다 (자동 정리로 찾은 스팸은 이미 스팸메일함에 있음)"],
     ["ask", "확인 필요", "판정이 애매한 메일 — 한 통씩 [스팸]/[정상]을 누르거나, 체크한 뒤 아래 버튼으로 한꺼번에 처리하세요. 고른 결과는 기억합니다"],
     ["hold", "보류", "서울대·분당서울대병원·관공서 — 기본은 지우지 않음"],
     ["log", "처리 기록", "스팸메일함으로 옮긴 메일 (최근 500건) — 잘못 옮겨진 메일은 스팸메일함에서 '스팸해제'로 되돌리세요"],
+    ["stats", "통계", "최근 30일과 전체 — 프로그램 판정 결과, 그리고 스팸을 누가 판정했는지"],
     ["recent", "최근 판정", "새 메일마다 어떻게 판정했는지 (정상 포함, 최근 300통) — 빠진 메일이 없는지 확인할 때 보세요"],
   ];
   let curTab = "ask";
@@ -381,12 +422,20 @@
   async function render() {
     const cnt = (c) => state.rows.filter((r) => r.cat === c).length;
     $(".dsc-tabs").innerHTML = CATS.map(([k, t]) =>
-      `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${t}${k !== "log" && k !== "recent" ? ` <i>${cnt(k)}</i>` : ""}</button>`).join("");
+      `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${t}${!["log", "recent", "stats"].includes(k) ? ` <i>${cnt(k)}</i>` : ""}</button>`).join("");
     $(".dsc-tabs").querySelectorAll("button").forEach((b) => (b.onclick = () => { curTab = b.dataset.tab; render(); }));
-    $("#dsc-hide").hidden = curTab === "log" || curTab === "recent" || curTab === "ask" || !cnt(curTab);
+    $("#dsc-hide").hidden = ["log", "recent", "stats", "ask"].includes(curTab) || !cnt(curTab);
     $("#dsc-ok").hidden = curTab !== "ask" || !cnt("ask");
 
     const desc = CATS.find((c) => c[0] === curTab)[2];
+    if (curTab === "stats") {
+      const stB = await getSt();
+      if (!stB.stats || !stB.stats.backfilled) { statsBackfillLog(stB, (await store.get("dsc_log")) || []); await setSt(stB); }   // 예전 처리 기록 한 번 반영
+      const S = statsSummary(stB, 30);
+      $("#dsc-list").innerHTML = `<div class="dsc-desc">${desc}</div>` + statsHtml(S);
+      updateSel();
+      return;
+    }
     if (curTab === "recent") {
       const rec = (await store.get("dsc_recent")) || [];
       const label = { spam: "스팸", ask: "확인 필요", hold: "보류", clean: "정상" };
@@ -429,7 +478,7 @@
       el.querySelectorAll(".dsc-ask button").forEach((b) => (b.onclick = async () => {
         state.choice[r.m.id] = b.dataset.a; r.sel = b.dataset.a === "spam";
         await rememberChoice(r.m, b.dataset.a);
-        if (b.dataset.a === "ok") await bumpScore([r], "ok");
+        if (b.dataset.a === "ok") { await bumpScore([r], "ok"); await stat((st) => statsBump(st, "userOk", 1)); }
         if (b.dataset.a === "ok") { state.rows = state.rows.filter((x) => x !== r); await dropPending([r.m.id]); }
         render();
       }));
@@ -456,7 +505,8 @@
   // 선택은 지금 보고 있는 칸 안에서만 적용
   const selectedHere = () => state.rows.filter((r) => r.cat === curTab && r.sel);
   function updateSel() {
-    const ro = curTab === "log" || curTab === "recent";
+    const ro = ["log", "recent", "stats"].includes(curTab);
+    $("#dsc-trash").hidden = ro;
     const n = ro ? 0 : selectedHere().length;
     $("#dsc-sel").textContent = ro ? "" : `선택 ${n}건`;
     $("#dsc-trash").disabled = n === 0;
@@ -475,6 +525,7 @@
       const { mails, lastIdx, end } = await fetchOlder(st, n, status);
       const { rows, fresh, judged } = await classify(mails, status);
       await addRecent(judged, "이전 메일");
+      await stat((st) => statsJudged(st, judged));
       await addPending(rows);                      // 스팸도 바로 지우지 않고 목록에 올림
       await markSeen(mails, { oldestOff: lastIdx, end });
       const c = (k) => rows.filter((r) => r.cat === k).length;
@@ -502,6 +553,7 @@
     if (!confirm(`${sel.length}건을 정상으로 처리합니다.\n이 보낸 사람들은 다음부터 묻지 않습니다. 진행할까요?`)) return;
     for (const r of sel) { state.choice[r.m.id] = "ok"; await rememberChoice(r.m, "ok"); }
     await bumpScore(sel, "ok");
+    await stat((st) => statsBump(st, "userOk", sel.length));
     const ids = sel.map((r) => r.m.id);
     state.rows = state.rows.filter((r) => !ids.includes(r.m.id));
     await dropPending(ids);
@@ -531,6 +583,7 @@
       // 확인 필요에서 옮긴 메일의 보낸 사람은 다음부터 바로 스팸
       for (const r of sel) if (r.cat === "ask") await rememberChoice(r.m, "spam");
       await bumpScore(sel, "sp");                                    // 옮긴 주소 → 스팸 +1
+      await stat((st) => statsBump(st, "userPanel", sel.length));
       const movedIds = new Set(sel.map((r) => r.m.id));
       state.rows = state.rows.filter((r) => !movedIds.has(r.m.id));
       await dropPending(sel.map((r) => r.m.id));
