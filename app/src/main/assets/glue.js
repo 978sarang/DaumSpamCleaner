@@ -34,8 +34,9 @@
     classify: ({ saved, st, kept, sentTo, mails }) => {
       const R = C.rulesFromSaved(saved);
       const L = learnedFor(st, kept, sentTo);
-      const { rows, fresh } = C.classifyRows(R, L, new Set(sentTo || []), st, mails || []);
-      return { fresh, rows: rows.map((r) => ({ cat: r.cat, why: r.why, pre: !!r.pre, m: C.slim(r.m) })) };
+      const { rows, fresh, judged } = C.classifyRows(R, L, new Set(sentTo || []), st, mails || []);
+      return { fresh, rows: rows.map((r) => ({ cat: r.cat, why: r.why, pre: !!r.pre, m: C.slim(r.m) })),
+        judged: judged.map((j) => ({ cat: j.cat, why: j.why, m: C.slim(j.m) })) };
     },
 
     markSeen: ({ st, mails, patch }) => C.markSeenPure(st, mails || [], patch),

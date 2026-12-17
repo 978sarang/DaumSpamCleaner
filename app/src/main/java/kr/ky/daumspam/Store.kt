@@ -77,6 +77,17 @@ class Store(ctx: Context) {
         setLog(out)
     }
 
+    /** 최근 판정 (정상 포함, 최근 300통) — 빠지는 메일이 없는지 확인용 */
+    fun recent(): JSONArray = arr("recent.json")
+    @Synchronized fun addRecent(judged: JSONArray, how: String) {
+        if (judged.length() == 0) return
+        val now = System.currentTimeMillis(); val out = JSONArray()
+        for (i in 0 until judged.length()) out.put(judged.getJSONObject(i).put("t", now).put("how", how))
+        val old = recent(); var i = 0
+        while (i < old.length() && out.length() < 300) { out.put(old.get(i)); i++ }
+        write("recent.json", out.toString())
+    }
+
     // ---------- 백업 (확장프로그램 chrome.storage 와 같은 키 이름) ----------
     fun backupData(): JSONObject {
         val d = JSONObject()

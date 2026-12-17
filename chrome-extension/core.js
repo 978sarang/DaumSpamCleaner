@@ -333,16 +333,17 @@
   function classifyRows(R, learned, sentTo, st, mails) {
     const seen = new Set(st.seen || []);
     const cls = makeClassifier(R, learned, sentTo);
-    const rows = [];
+    const rows = [], judged = [];
     let fresh = 0;
     for (const m of mails) {
       if (seen.has(m.id)) continue;
       fresh++;
       if (m.folderId === "TRASH" || m.folderId === "SPAM") continue;
       const k = cls(m);
+      judged.push({ m, cat: k.cat, why: k.why || (k.sure ? "신뢰·정상 발신처" : "스팸 신호 없음") });   // 정상 포함 모든 판정 (최근 판정 기록용)
       if (k.cat !== "clean") rows.push({ m, cat: k.cat, why: k.why, sel: k.cat === "spam" || !!k.pre, pre: !!k.pre });
     }
-    return { rows, fresh };
+    return { rows, fresh, judged };
   }
 
   function markSeenPure(st, mails, patch) {

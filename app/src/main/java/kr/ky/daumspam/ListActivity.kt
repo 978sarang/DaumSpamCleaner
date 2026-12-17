@@ -82,6 +82,7 @@ class ListActivity : Activity() {
     private fun render() {
         tabs.removeAllViews(); list.removeAllViews(); bottom.removeAllViews()
         if (mode == "log") { renderLog(); return }
+        if (mode == "recent") { renderRecent(); return }
 
         val all = items()
         for ((c, t) in CATS) tabs.addView(btn("$t ${all.count { it.optString("cat") == c }}", if (c == tab) "#028090" else null) {
@@ -177,6 +178,25 @@ class ListActivity : Activity() {
                 r.onFailure { Toast.makeText(this, "오류: ${it.message}", Toast.LENGTH_LONG).show(); render() }
             }
         }.start()
+    }
+
+    private fun renderRecent() {
+        val rec = store.recent()
+        val label = mapOf("spam" to "스팸", "ask" to "확인 필요", "hold" to "보류", "clean" to "정상")
+        val cats = (0 until rec.length()).map { rec.getJSONObject(it).optString("cat") }
+        list.addView(TextView(this).apply {
+            textSize = 12f; setPadding(0, pad / 2, 0, pad / 2)
+            text = "새 메일마다 어떻게 판정했는지 (정상 포함, 최근 300통). 빠진 메일이 없는지 확인할 때 보세요.\n" +
+                "스팸 ${cats.count { it == "spam" }} · 확인 필요 ${cats.count { it == "ask" }} · 보류 ${cats.count { it == "hold" }} · 정상 ${cats.count { it == "clean" }}"
+        })
+        if (rec.length() == 0) list.addView(TextView(this).apply { text = "아직 없음 (v1.3.0부터 기록)" })
+        val f = SimpleDateFormat("M/d HH:mm", Locale.KOREA)
+        for (k in 0 until rec.length()) {
+            val i = rec.getJSONObject(k)
+            list.addView(mailView(i, "\n판정: ${label[i.optString("cat")] ?: i.optString("cat")} · ${f.format(Date(i.optLong("t")))} ${i.optString("how")}"))
+            list.addView(View(this).apply { setBackgroundColor(Color.LTGRAY) }, LinearLayout.LayoutParams(MATCH_PARENT, 1))
+        }
+        selInfo.text = ""
     }
 
     private fun renderLog() {

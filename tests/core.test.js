@@ -46,6 +46,8 @@ let s2 = call("learn", { saved: {}, st: {}, spamMails: [M("q1", "", "spam@bad.in
 ok(s2.acc && s2.acc.addrs["spam@bad.info"], "glue learn: 주소 학습");
 const cl = call("classify", { saved: {}, st: s2, kept: [], sentTo: [], mails: [M("n1", "Editorial", "editor@newjournal.info", "Submit your manuscript - special issue")] });
 ok(cl.rows.length === 1 && cl.rows[0].cat === "spam" && cl.rows[0].m.from.addr, "glue classify: 스팸 판정, slim 메일");
+const clAll = call("classify", { saved: {}, st: s2, kept: [], sentTo: [], mails: [M("j1", "Editorial", "editor@newjournal.info", "Submit your manuscript"), M("j2", "Newsletter", "news@company.com", "이번 주 소식")] });
+ok(clAll.judged.length === 2 && clAll.judged.some((j) => j.cat === "clean" && j.why), "glue classify: 정상 포함 모든 판정 기록(judged)");
 s2 = call("markSeen", { st: s2, mails: [M("n1", "", "", "")], patch: { oldestOff: 3 } });
 ok(s2.seen.includes("n1") && s2.oldestOff === 3, "glue markSeen");
 const cl2 = call("classify", { saved: {}, st: s2, kept: [], sentTo: [], mails: [M("n1", "Editorial", "editor@newjournal.info", "Submit your manuscript")] });

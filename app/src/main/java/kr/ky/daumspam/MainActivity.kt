@@ -60,6 +60,7 @@ class MainActivity : Activity() {
         button("지금 정리 (새 메일)") { runInBg("정리 중…") { Cleaner(this).runAuto().let { "새 메일 ${it.fresh}건 확인 · 스팸 ${it.spam}건 스팸메일함 · 확인 필요 ${it.ask} · 보류 ${it.hold}" } } }
         pendingBtn = button("확인할 메일") { startActivity(Intent(this, ListActivity::class.java).putExtra("mode", "pending")) }
         button("처리 기록 (스팸메일함으로 옮긴 메일)") { startActivity(Intent(this, ListActivity::class.java).putExtra("mode", "log")) }
+        button("최근 판정 (정상 포함, 새 메일마다)") { startActivity(Intent(this, ListActivity::class.java).putExtra("mode", "recent")) }
 
         label("2주 이전 메일 (수동) — 지난번에 멈춘 곳부터 이어서 검사합니다. 바로 지우지 않고 '확인할 메일'에 올립니다.", 13f)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }

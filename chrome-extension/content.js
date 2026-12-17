@@ -151,22 +151,32 @@
 
 
 
-  // 새로 온 메일: 마지막으로 확인한 메일 이후 + 최근 2주 안에 받은 것만
+  // 새로 온 메일 (v1.9.0): 최근 2주 안의 메일을 매번 모두 훑고, 아직 판정하지 않은 메일(ID 기준)은 전부 판정
+  //  - 받은 시간 기준으로 끊지 않음: 보낸 날짜를 꾸민 스팸·늦게 배달된 메일·같은 초에 받은 메일도 빠지지 않게
+  //  - '안읽은메일'함도 함께 훑어서 목록 깊숙이 있는 새 메일까지 확인
   async function fetchNew(st) {
     const cut = cutoffT();
-    const floor = st.newest && st.newest > cut ? st.newest : cut;
-    const out = [];
+    const seen = new Set(st.seen || []);
+    const out = new Map();
     let scanned = 0;
     for (let off = 0; off < 5000; off += 100) {
       const ms = (await apiGet(`/v2/mails?offset=${off}&limit=100&folderId=ALL`)).mails || [];
-      let reached = false;
+      let anyRecent = false;
       for (const m of ms) {
         scanned++;
-        if ((m.recvTime || "") > floor) out.push(m); else reached = true;
+        if ((m.recvTime || "") >= cut) { anyRecent = true; if (!seen.has(m.id)) out.set(m.id, m); }
       }
-      if (reached || ms.length < 100) return { mails: out, offEnd: scanned };
+      if (!anyRecent || ms.length < 100) break;      // 2주 이전 메일만 있는 페이지가 나오면 그만
     }
-    return { mails: out, offEnd: scanned };
+    try {
+      for (let off = 0; off < 1000; off += 100) {
+        const ms = (await apiGet(`/v2/mails?offset=${off}&limit=100&folderId=UNREAD`)).mails || [];
+        for (const m of ms)
+          if ((m.recvTime || "") >= cut && !seen.has(m.id) && m.folderId !== "SPAM" && m.folderId !== "TRASH") out.set(m.id, m);
+        if (ms.length < 100) break;
+      }
+    } catch (e) { /* 안읽은메일함을 못 읽어도 전체메일 검사는 그대로 진행 */ }
+    return { mails: [...out.values()], offEnd: scanned };
   }
 
   // 이전 메일: 지난번에 검사한 가장 오래된 메일 다음부터 n건
@@ -195,8 +205,8 @@
   async function classify(mails, say) {
     const c = await getContext(false, say);
     const st = await getSt();
-    const { rows, fresh } = classifyRows(c.R, c.learned, c.sentTo, st, mails);
-    return { rows, fresh, learned: c.learned };
+    const { rows, fresh, judged } = classifyRows(c.R, c.learned, c.sentTo, st, mails);
+    return { rows, fresh, judged, learned: c.learned };
   }
 
   async function markSeen(mails, patch) {
@@ -212,6 +222,15 @@
     for (const r of rows) log.unshift({ t, how, why: r.why, m: slim(r.m) });
     await store.set("dsc_log", log.slice(0, 500));
   }
+  // 최근 판정 (정상 포함, 최근 300통) — 빠지는 메일이 없는지 확인용
+  async function addRecent(judged, how) {
+    if (!judged || !judged.length) return;
+    const t = Date.now();
+    const list = (await store.get("dsc_recent")) || [];
+    for (const j of judged) list.unshift({ t, how, cat: j.cat, why: j.why, m: slim(j.m) });
+    await store.set("dsc_recent", list.slice(0, 300));
+  }
+
   async function addPending(rows) {
     const p = (await store.get("dsc_pending")) || [];
     const have = new Set(p.map((x) => x.m.id));
@@ -228,7 +247,8 @@
 
   // 스팸은 스팸메일함으로, 확인 필요·보류는 대기 목록으로
   async function process(mails, how, say) {
-    const { rows, fresh, learned } = await classify(mails, say);
+    const { rows, fresh, learned, judged } = await classify(mails, say);
+    await addRecent(judged, how);
     const spam = rows.filter((r) => r.cat === "spam");
     if (spam.length) {
       say && say(`스팸메일함으로 옮기는 중… (${spam.length}건)`);
@@ -354,18 +374,30 @@
     ["ask", "확인 필요", "판정이 애매한 메일 — 한 통씩 [스팸]/[정상]을 누르거나, 체크한 뒤 아래 버튼으로 한꺼번에 처리하세요. 고른 결과는 기억합니다"],
     ["hold", "보류", "서울대·분당서울대병원·관공서 — 기본은 지우지 않음"],
     ["log", "처리 기록", "스팸메일함으로 옮긴 메일 (최근 500건) — 잘못 옮겨진 메일은 스팸메일함에서 '스팸해제'로 되돌리세요"],
+    ["recent", "최근 판정", "새 메일마다 어떻게 판정했는지 (정상 포함, 최근 300통) — 빠진 메일이 없는지 확인할 때 보세요"],
   ];
   let curTab = "ask";
 
   async function render() {
     const cnt = (c) => state.rows.filter((r) => r.cat === c).length;
     $(".dsc-tabs").innerHTML = CATS.map(([k, t]) =>
-      `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${t}${k !== "log" ? ` <i>${cnt(k)}</i>` : ""}</button>`).join("");
+      `<button data-tab="${k}" class="${k === curTab ? "on" : ""}">${t}${k !== "log" && k !== "recent" ? ` <i>${cnt(k)}</i>` : ""}</button>`).join("");
     $(".dsc-tabs").querySelectorAll("button").forEach((b) => (b.onclick = () => { curTab = b.dataset.tab; render(); }));
-    $("#dsc-hide").hidden = curTab === "log" || curTab === "ask" || !cnt(curTab);
+    $("#dsc-hide").hidden = curTab === "log" || curTab === "recent" || curTab === "ask" || !cnt(curTab);
     $("#dsc-ok").hidden = curTab !== "ask" || !cnt("ask");
 
     const desc = CATS.find((c) => c[0] === curTab)[2];
+    if (curTab === "recent") {
+      const rec = (await store.get("dsc_recent")) || [];
+      const label = { spam: "스팸", ask: "확인 필요", hold: "보류", clean: "정상" };
+      const count = (c) => rec.filter((x) => x.cat === c).length;
+      $("#dsc-list").innerHTML = `<div class="dsc-desc">${desc}<br>스팸 ${count("spam")} · 확인 필요 ${count("ask")} · 보류 ${count("hold")} · 정상 ${count("clean")}</div>` + (rec.length ? rec.map((x) =>
+        `<div class="dsc-row"><span class="dsc-when">${new Date(x.t).toLocaleString()}<small>${esc(x.how)} · <b class="dsc-c-${esc(x.cat)}">${esc(label[x.cat] || x.cat)}</b></small></span>
+         <span class="dsc-from">${esc(x.m.from?.name || x.m.from?.addr)}<small>${esc(x.m.from?.addr)}</small></span>
+         <span class="dsc-subj">${esc(x.m.subject)}</span><span class="dsc-why">${esc(x.why)}</span></div>`).join("") : `<div class="dsc-empty">아직 없음 (v1.9.0부터 기록)</div>`);
+      updateSel();
+      return;
+    }
     if (curTab === "log") {
       const log = (await store.get("dsc_log")) || [];
       $("#dsc-list").innerHTML = `<div class="dsc-desc">${desc}</div>` + (log.length ? log.map((x) =>
@@ -424,8 +456,9 @@
   // 선택은 지금 보고 있는 칸 안에서만 적용
   const selectedHere = () => state.rows.filter((r) => r.cat === curTab && r.sel);
   function updateSel() {
-    const n = curTab === "log" ? 0 : selectedHere().length;
-    $("#dsc-sel").textContent = curTab === "log" ? "" : `선택 ${n}건`;
+    const ro = curTab === "log" || curTab === "recent";
+    const n = ro ? 0 : selectedHere().length;
+    $("#dsc-sel").textContent = ro ? "" : `선택 ${n}건`;
     $("#dsc-trash").disabled = n === 0;
     $("#dsc-ok").disabled = n === 0;
   }
@@ -440,7 +473,8 @@
       if (st.end) { loadPendingIntoPanel("이미 가장 오래된 메일까지 검사를 마쳤습니다."); return; }
       const n = +$("#dsc-max").value;
       const { mails, lastIdx, end } = await fetchOlder(st, n, status);
-      const { rows, fresh } = await classify(mails, status);
+      const { rows, fresh, judged } = await classify(mails, status);
+      await addRecent(judged, "이전 메일");
       await addPending(rows);                      // 스팸도 바로 지우지 않고 목록에 올림
       await markSeen(mails, { oldestOff: lastIdx, end });
       const c = (k) => rows.filter((r) => r.cat === k).length;

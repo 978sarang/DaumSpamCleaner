@@ -60,9 +60,10 @@ class Cleaner(context: Context) {
         return Pair(k, s)
     }
 
-    private fun classify(account: String, mails: List<JSONObject>): Pair<List<JSONObject>, Int> {
+    private fun classify(account: String, mails: List<JSONObject>, how: String): Pair<List<JSONObject>, Int> {
         val (kept, sentTo) = context(account, false)
         val r = js.obj("classify", "saved" to store.saved(), "st" to store.acct(account), "kept" to kept, "sentTo" to sentTo, "mails" to arr(mails))
+        store.addRecent(r.optJSONArray("judged") ?: JSONArray(), how)
         val rows = r.getJSONArray("rows")
         return Pair((0 until rows.length()).map { rows.getJSONObject(it) }, r.optInt("fresh"))
     }
@@ -86,20 +87,32 @@ class Cleaner(context: Context) {
         val account = account()
         undo(account, DaumApi.listFolder("ALL", 200))           // 최근 메일에서 '스팸해제'로 되돌린 것 확인
         val st = store.acct(account)
+        // v1.3.0: 최근 2주 메일을 매번 모두 훑고, 아직 판정하지 않은 메일(ID 기준)은 전부 판정
+        //  (받은 시간으로 끊지 않음 → 보낸 날짜를 꾸민 스팸·늦게 배달된 메일도 빠지지 않음) + 안읽은메일함도 확인
         val cut = cutoff()
-        val newest = st.optString("newest")
-        val floor = if (newest.isNotEmpty() && newest > cut) newest else cut
-        val mails = ArrayList<JSONObject>()
+        val seen = HashSet<String>().apply { st.optJSONArray("seen")?.let { a -> for (i in 0 until a.length()) add(a.optString(i)) } }
+        val found = LinkedHashMap<String, JSONObject>()
         var scanned = 0; var off = 0
         while (off < 5000) {
             val ms = DaumApi.list("ALL", off, 100)
-            var reached = false
-            for (m in ms) { scanned++; if (m.optString("recvTime") > floor) mails += m else reached = true }
-            if (reached || ms.size < 100) break
+            var anyRecent = false
+            for (m in ms) { scanned++; if (m.optString("recvTime") >= cut) { anyRecent = true; val id = m.optString("id"); if (id !in seen) found[id] = m } }
+            if (!anyRecent || ms.size < 100) break
             off += 100
         }
+        runCatching {
+            var u = 0
+            while (u < 1000) {
+                val ms = DaumApi.list("UNREAD", u, 100)
+                for (m in ms) { val id = m.optString("id"); val f = m.optString("folderId")
+                    if (m.optString("recvTime") >= cut && id !in seen && f != "SPAM" && f != "TRASH") found[id] = m }
+                if (ms.size < 100) break
+                u += 100
+            }
+        }
+        val mails = found.values.toList()
         if (mails.isEmpty()) { store.setLast(0, 0, null); return Result(0, 0, 0, 0) }
-        val (rows, fresh) = classify(account, mails)
+        val (rows, fresh) = classify(account, mails, "자동(폰)")
         val spam = rows.filter { it.optString("cat") == "spam" }
         if (spam.isNotEmpty()) moveAndRecord(account, spam, "자동(폰)")
         val others = rows.filter { it.optString("cat") != "spam" }
@@ -134,7 +147,7 @@ class Cleaner(context: Context) {
             if (ms.size < 100) { end = out.size < n || ms.isEmpty(); break }
             off += 100
         }
-        val (rows, _) = classify(account, out)
+        val (rows, _) = classify(account, out, "이전 메일")
         store.addPending(JSONArray(rows))                         // 스팸도 바로 옮기지 않고 목록에 올림
         markSeen(account, out, JSONObject().put("oldestOff", lastIdx).put("end", end))
         return Result(0, rows.count { it.optString("cat") == "spam" }, rows.count { it.optString("cat") == "ask" },
