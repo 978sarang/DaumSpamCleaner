@@ -11,8 +11,8 @@ android {
         applicationId = "kr.ky.daumspam"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.4.0"
+        versionCode = 8
+        versionName = "1.4.1"
     }
 
     // 서명: 공개 debug 키 (개인용). v1.0.x 와 같은 키라 기존 앱 위에 덮어 설치됩니다.
