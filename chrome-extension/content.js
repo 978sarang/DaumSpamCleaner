@@ -305,7 +305,8 @@
   fab.textContent = "🧹 스팸 정리";
   document.body.appendChild(fab);
 
-  async function refreshFab() {
+  async function refreshFab() { try { await refreshFabImpl(); } catch (e) { if (isDead(e)) showReload(); } }
+  async function refreshFabImpl() {
     const p = (await store.get("dsc_pending")) || [];
     const ask = p.filter((x) => x.cat === "ask").length, hold = p.filter((x) => x.cat === "hold").length;
     const on = await autoEnabled();
@@ -599,6 +600,14 @@
   window.addEventListener("pagehide", () => {
     try { chrome.storage.local.get("dsc_lock", (v) => { if (v.dsc_lock?.id === TAB_ID) chrome.storage.local.remove("dsc_lock"); }); } catch {}
   });
+
+  // 확장프로그램을 업데이트·다시 로드한 뒤 열려 있던 탭의 이전 코드가 내는 오류는 Chrome 오류 목록에 쌓지 않고 '새로고침 필요'로 표시 (v1.10.2)
+  window.addEventListener("unhandledrejection", (ev) => {
+    if (isDead(ev.reason)) { ev.preventDefault(); showReload(); return; }
+    ev.preventDefault();
+    try { status("⚠️ " + esc(ev.reason?.message || ev.reason) + " — 이 메시지를 알려주시면 고치겠습니다."); } catch {}
+  });
+  window.addEventListener("error", (ev) => { if (isDead(ev.error)) { ev.preventDefault(); showReload(); } });
 
   // 자동 정리 시작: 페이지 열고 20초 뒤 첫 실행, 이후 3분마다
   refreshFab();
