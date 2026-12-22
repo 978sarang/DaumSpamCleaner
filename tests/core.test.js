@@ -72,5 +72,10 @@ ok(sf.stats.days["20261210"].userDaum === 1 && sf.stats.days["20261210"].daumFil
 const lr = call("learned", { st: s2 });
 ok(Array.isArray(lr.addrs) && Array.isArray(lr.domainsU), "glue learned");
 
+// 버전: PC 확장프로그램과 휴대폰 앱은 같은 번호를 씀
+const extVer = JSON.parse(fs.readFileSync(path.join(root, "chrome-extension/manifest.json"), "utf8")).version;
+const appVer = (fs.readFileSync(path.join(root, "app/build.gradle.kts"), "utf8").match(/versionName = "([^"]+)"/) || [])[1];
+ok(extVer === appVer, `버전 일치: PC ${extVer} · 앱 ${appVer}`);
+
 console.log(fail ? `\n${fail}개 실패` : "\n모두 통과");
 process.exit(fail ? 1 : 0);

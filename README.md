@@ -31,3 +31,7 @@ PC 확장프로그램과 휴대폰 앱이 같은 코드를 씁니다. 앱은 빌
 - `DaumApi.kt` — 다음 메일 웹이 쓰는 목록·이동 API (앱 안 로그인 쿠키 사용)
 - `Cleaner.kt` — 새 메일만 이어서 정리, 이전 메일 이어서 검사, 검사 기록
 - `SpamWorker.kt` — WorkManager 15분 주기 작업 + 알림
+
+
+## 버전 규칙
+PC 확장프로그램(chrome-extension/manifest.json)과 휴대폰 앱(app/build.gradle.kts의 versionName)은 같은 버전 번호를 씁니다. 한쪽만 바뀌어도 둘 다 올립니다. 둘이 다르면 CI 시험이 실패합니다. (앱 1.5.0 → 1.16.0으로 맞춤)
