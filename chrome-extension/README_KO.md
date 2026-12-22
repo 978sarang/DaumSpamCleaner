@@ -1,4 +1,12 @@
-# DaumSpamCleaner 1.16.0
+# DaumSpamCleaner 1.16.1
+
+## 1.16.1 변경
+- 업체 판촉 제목: "FREE … with orders/purchases", "orders of $3,000" 형태 → 스팸 (FenicsBIO 판촉 메일)
+- 투고 권유 도메인 academianexus.org 추가 (제목이 논문 제목이라 본문 없이는 못 잡던 메일)
+- KY 메일 확인: 정리해 둔 메일 2,773통·받은메일함 227통 중 새로 걸리는 것은 해당 판촉 메일 1통뿐
+- 휴대폰 앱도 같은 1.16.1
+
+## 1.16.0
 
 ## 1.16.0 변경 — 제목·주소 규칙 개선
 - 동적 DNS 주소(serveftp.com, webhop.me, gotdns.ch 등)에서 온 메일 → 스팸

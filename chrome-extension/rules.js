@@ -56,6 +56,7 @@ window.DSC_DEFAULT_RULES = {
   subjectPatterns: [
     "정품\\s*비아그라|비아그라|시알리스|씨알리스|정력|발기|비밀\\s*배송|당일\\s*(발송|출발|출고)|오늘\\s*(출발|발송)|모든\\s*제품\\s*1\\+1|최대\\s*성능|마감임박",
     "^\\s*\\(광고\\)|^\\s*\\[광고\\]",
+    "\\bfree\\b.{0,60}\\bwith (any )?(orders?|purchases?)\\b|\\borders? of \\$[\\d,]+",
     "Mega\\s*Journal|Case\\s*Reports?\\b.*(Submit|Invitation|Publication|Fee)|No\\s*(cost\\s*)?Publication\\s*(Fee|Charge)|Publication\\s*Charges?",
     "Submit\\s+Your\\s+(Manuscript|Research|Article)|Call\\s+for\\s+(Papers?|Book\\s+Chapters?)|Invitation\\s+to\\s+(Submit|Contribute)",
     "Eom\\s*K(eun)?[- ]?Y(ong)?\\s*[:|,]|Dear\\s+(Dr\\.?|Prof\\.?)\\s*(Eom|Keun)|Prof\\.?\\s*Keun-?Yong|Eom\\s*KY\\b",
@@ -84,7 +85,7 @@ window.DSC_DEFAULT_RULES = {
     oddDomain: "\\.(info|co|us|io|biz|xyz|online|site|live)$|-\\d{2,}|\\d{3,}|-.*-|oa\\.[a-z]+$|openaccess",
     // 이름난 부실(약탈적) 출판사·학회 도메인: 점수와 상관없이 바로 스팸 (하위 도메인 포함)
     predatoryDomains: [
-      "wrc-china.com",
+      "wrc-china.com", "academianexus.org",
       "omicsonline.org","omicsgroup.org","longdom.org","hilarispublisher.com","scitechnol.com","imedpub.com",
       "alliedacademies.org","pulsus.com","primescholars.com","walshmedicalmedia.com","conferenceseries.com",
       "gavinpublishers.com","austinpublishinggroup.com","juniperpublishers.com","lupinepublishers.com",
