@@ -111,6 +111,8 @@
     };
   }
 
+  // 이모지로 시작 + ★ ✔ ♨ !! 확인▶ 로 끝나는 한글 광고 (v1.16.0)
+  const EMO_AD = /^\s*\p{Extended_Pictographic}.*(?:[★☆✔✅♨▶]|!!)\uFE0F?\s*$/u;
   function makeClassifier(R, learned, sentTo) {
     const acad = makeAcademic(R.academic);
     const score = learned.score || {};
@@ -165,6 +167,12 @@
         return { cat: "ask", why: "한글 이름, 광고 아님" + hint };
       }
 
+      if (!keptAddr.has(addr) && !sentTo.has(addr)) {
+        if (domMatch(dom, R.dynamicDns || [])) return { cat: "spam", why: "동적 DNS 주소 (" + rootDomain(dom) + ")" };
+        if (EMO_AD.test(subj) && /[가-힣]/.test(subj)) return { cat: "spam", why: "이모지로 시작해 강조로 끝나는 광고 제목" };
+        if (/^\s*[.·,]\s*$/.test(subj) && !domMatch(dom, R.freeMailDomains || [])) return { cat: "spam", why: "제목이 점 하나뿐인 메일" };
+      }
+
       // 학습한 스팸 도메인 (단, 내가 정리했거나 연락한 주소는 도메인 규칙보다 우선)
       if (domMatch(dom, blockDom) && !keptAddr.has(addr) && !sentTo.has(addr)) return { cat: "spam", why: "스팸 도메인 (" + rootDomain(dom) + ")" };
 
@@ -192,21 +200,26 @@
     const combo = makeCombo(R, learned.subj);
     return (m) => {
       const v = base(m);
+      // v0.6 AI shadow scoring: never changes the existing rule-based category.
+      if (G.DSC_AI && typeof G.DSC_AI.score === "function") {
+        try { v.ai = G.DSC_AI.score(m); } catch (e) { v.ai = { mode: "shadow", error: String(e) }; }
+      }
       const addr = lc(m.from?.addr), dom = domainOf(addr);
+      const withAI = (x) => { if (x && !x.ai && v.ai) x.ai = v.ai; return x; };
       // 전에 스팸에서 정상으로 되돌린 주소: 스팸 규칙에 걸려도 바로 옮기지 않고 확인 필요
       const sc = score[addr];
       if (v.cat === "spam" && sc && sc.ok >= 1 && sc.ok >= (sc.sp || 0) && !/^보류 주소/.test(v.why || ""))
-        return { cat: "ask", why: `전에 정상으로 되돌린 주소 (정상 ${sc.ok} · 스팸 ${sc.sp || 0}) — ${v.why}` };
+        return withAI({ cat: "ask", why: `전에 정상으로 되돌린 주소 (정상 ${sc.ok} · 스팸 ${sc.sp || 0}) — ${v.why}` });
       // 제목+주소 결합: 아직 정상·확인 필요인 메일만 (신뢰 발신처·보류·내가 연락하거나 정리한 사람은 제외)
       if (combo && !v.sure && (v.cat === "clean" || v.cat === "ask") && !sentTo.has(addr) && !keptAddr.has(addr) && !allowAddr.has(addr)) {
         const c = combo(m);
-        if (c.cat === "spam") return (sc && sc.ok >= 1) ? { cat: "ask", why: "전에 정상으로 되돌린 주소 — " + c.why } : c;
-        if (c.cat === "ask" && v.cat === "clean") return c;
+        if (c.cat === "spam") return withAI((sc && sc.ok >= 1) ? { cat: "ask", why: "전에 정상으로 되돌린 주소 — " + c.why } : c);
+        if (c.cat === "ask" && v.cat === "clean") return withAI(c);
       }
       if (v.cat !== "clean" || v.sure) return v;
       if (sentTo.has(addr) || keptAddr.has(addr)) return v;
-      if (unsureA.has(addr)) return { cat: "ask", why: "학습(불확실): 스팸메일함에 있던 주소" };
-      if (domMatch(dom, unsureD)) return { cat: "ask", why: "학습(불확실): 스팸메일함 도메인 (" + rootDomain(dom) + ")" };
+      if (unsureA.has(addr)) return withAI({ cat: "ask", why: "학습(불확실): 스팸메일함에 있던 주소" });
+      if (domMatch(dom, unsureD)) return withAI({ cat: "ask", why: "학습(불확실): 스팸메일함 도메인 (" + rootDomain(dom) + ")" });
       return v;
     };
   }
@@ -348,6 +361,45 @@
     return { rows, fresh, judged };
   }
 
+  // ---------- IMAP 본문 점수 → '확인 필요' (v1.13.11) ----------
+  // 규칙이 '정상(근거 없음)'으로 본 메일만 확인 필요로 올림. 보류 기관·신뢰 발신처·연락했거나 정리해 둔 사람은 그대로
+  // auto = { high, moved } 가 있으면 자동 이동 대상(move)도 고름 (v1.15.0): 규칙도 의심한 메일은 기준점, 규칙은 정상인 메일은 더 높은 기준점(high)을 넘을 때만
+  const mailKey = (addr, subj) => {
+    const s = String(subj || "").normalize("NFKC").toLowerCase().replace(/[\s\u200b-\u200f\ufeff]+/g, "");
+    return addr && s ? lc(addr).trim() + "|" + s : "";
+  };
+  function planBodyScan(R, learned, sentTo, mails, scanRows, scoreFn, threshold, self, auto) {
+    const cls = makeClassifier(R, learned, sentTo), kept = new Set(learned.kept || []);
+    const scan = new Map();
+    for (const r of scanRows) { const k = mailKey(r.sender, r.subject); if (k) scan.set(k, [...(scan.get(k) || []), r]); }
+    const out = { add: [], move: [], notes: {}, ids: [], matched: 0, suspicious: 0 };
+    for (const m of mails) {
+      const f = String(m.folderId || ""), addr = lc(m.from?.addr);
+      if (/^(SPAM|TRASH|SENT|DRAFT|F_)/i.test(f) || !addr || addr === self) continue;
+      const hits = scan.get(mailKey(addr, m.subject));
+      if (!hits) continue;
+      out.matched++; out.ids.push(m.id);
+      if (domMatch(domainOf(addr), (R.academic && R.academic.legitDomains) || [])) continue;   // 정식 출판사·투고 시스템·대학은 본문으로 의심하지 않음
+      // 같은 사람·같은 제목이 여러 통이면 가장 낮은 점수 사용 (정상 쪽으로 판단)
+      const b = hits.map((h) => scoreFn(h.features, h)).sort((x, y) => x.score - y.score)[0];
+      const sus = b.score >= threshold && b.spamSimilarity > b.hamSimilarity;
+      const pct = Math.round(b.score * 100);
+      out.notes[m.id] = `본문 점수 ${pct}점${sus ? " (스팸 쪽)" : ""}`;
+      if (!sus) continue;
+      out.suspicious++;
+      const v = cls(m);
+      if (v.sure || sentTo.has(addr) || kept.has(addr) || (auto && auto.moved.has(m.id))) continue;   // 되돌려 놓은 메일은 다시 건드리지 않음
+      const undone = ((learned.score || {})[addr] || {}).ok >= 1;
+      if (auto && !undone && !isKoreanName(m.from?.name || "") && (v.cat === "ask" || (v.cat === "clean" && b.score >= auto.high))) {
+        out.move.push({ m, cat: "spam", why: v.cat === "ask" ? `본문도 스팸과 비슷함 (${pct}점) + ${v.why}` : `본문이 스팸과 매우 비슷함 (${pct}점)` });
+        continue;
+      }
+      if (v.cat !== "clean") continue;
+      out.add.push({ m, cat: "ask", why: `본문이 스팸과 비슷함 (${pct}점, 기준 ${Math.round(threshold * 100)}점)` });
+    }
+    return out;
+  }
+
   function markSeenPure(st, mails, patch) {
     const seen = st.seen || [];
     for (const m of mails) seen.push(m.id);
@@ -485,7 +537,7 @@
   G.DSC_CORE = {
     DEF, LIST_KEYS, rulesFromSaved, savedFromRules,
     lc, domainOf, domMatch, rootDomain, isKoreanName, normSubj, makeAcademic, makeCombo, makeClassifier, learnFromSpam,
-    MAX_ACC, normAcc, learnScored, sureAddr, sureDom, deriveLearned,
+    MAX_ACC, normAcc, learnScored, sureAddr, sureDom, deriveLearned, mailKey, planBodyScan,
     bumpScorePure, detectUndoPure, classifyRows, markSeenPure, rememberMovedPure, slim,
     STAT_KEYS, statsBump, statsJudged, statsSpamFolder, statsBackfillLog, statsSummary,
     uniq, mergeAcct, mergeSaved, mergeItems,

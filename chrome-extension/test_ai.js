@@ -1,0 +1,12 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const ctx={URL};ctx.window=ctx;vm.createContext(ctx);
+vm.runInContext(fs.readFileSync('ai_examples.js','utf8'),ctx);
+vm.runInContext(fs.readFileSync('ai.js','utf8'),ctx);
+assert.strictEqual(ctx.DSC_AI.trainingCount,134);
+const f=ctx.DSC_AI.extractBodyFeatures('Dear Dr, submit your manuscript to our special issue. Click here to publish. Unsubscribe https://bad.example/a','<a href="https://bad.example/a">click</a><img src="x">');
+assert(f.termHits.academic>0&&f.urlCount>0&&f.domains.includes('bad.example'));
+assert(ctx.DSC_AI.classifyType(f).includes('academic_solicitation'));
+ctx.DSC_AI.setFeedback([{label:'spam',weight:1,features:f},{label:'ham',weight:1,features:{tokens:['meeting','schedule','thank','you'],domains:[],termHits:{spam:0,phish:0,academic:0,advertising:0}}}]);
+const b=ctx.DSC_AI.scoreBody({},f);assert(b.available&&b.spamExamples===1&&b.hamExamples===1);
+const exact=ctx.DSC_AI.score({subject:ctx.DSC_AI_EXAMPLES[0].subject,from:{name:ctx.DSC_AI_EXAMPLES[0].senderName,addr:ctx.DSC_AI_EXAMPLES[0].senderEmail}});assert.strictEqual(exact.score,1);
+console.log(JSON.stringify({trainingCount:ctx.DSC_AI.trainingCount,bodyFeatures:f,bodyScore:b,metadataScore:exact.score,result:'PASS'},null,2));

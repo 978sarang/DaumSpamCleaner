@@ -3,3 +3,9 @@ build/
 local.properties
 .idea/
 *.iml
+
+# PC 프로그램이 만드는 개인 파일
+chrome-extension/python_path.txt
+chrome-extension/body_scores.json
+chrome-extension/DaumSpamCleaner_IMAP_*.json
+chrome-extension/__pycache__/

@@ -51,3 +51,26 @@
 .dsc-leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
 .dsc-leg small{color:#889}
 .dsc-statline{font-size:12px;color:#445;margin-top:4px}
+
+#dsc-rulebox .dsc-ai-summary,#dsc-rulebox .dsc-actions{grid-column:1/-1;border:1px solid #cfd9e5;border-radius:10px;padding:12px 14px;background:#f7f9fc;color:#243247}
+#dsc-rulebox .dsc-ai-summary{background:#eef7f8;border-color:#b6d8db}
+#dsc-rulebox h4{font-size:14px;color:#1e2761;margin:0 0 8px}
+#dsc-rulebox .dsc-actions h4:not(:first-child){margin-top:14px;padding-top:10px;border-top:1px solid #dce2eb}
+#dsc-rulebox .dsc-actions>div:not(#dsc-backupinfo){display:flex;flex-wrap:wrap;gap:7px}
+#dsc-rulebox .dsc-actions button{padding:7px 12px}
+#dsc-rulebox .dsc-ai-grid{display:grid;grid-template-columns:minmax(130px,1fr) auto;gap:5px 18px;max-width:480px}
+#dsc-rulebox .dsc-ai-grid b{text-align:right;font-variant-numeric:tabular-nums}
+#dsc-rulebox .dsc-ai-summary small{display:block;color:#526478;margin-top:8px}
+#dsc-backupinfo{margin-top:10px;color:#40536a;font-size:12px;min-height:1em}
+/* Scan dashboard is separate from the rules overlay. */
+#dsc-scan-summary{padding:10px 14px;display:grid;grid-template-columns:1fr 1fr;gap:10px;border-bottom:1px solid #dde;max-height:32vh;overflow:auto}
+#dsc-scan-summary[hidden]{display:none!important}
+#dsc-scan-summary .dsc-ai-summary{border:1px solid #b6d8db;background:#eef7f8;border-radius:8px;padding:10px;color:#243247;font-size:13px}
+#dsc-scan-summary h4{margin:0 0 6px;color:#1e2761;font-size:14px}
+#dsc-scan-summary .dsc-ai-grid{display:grid;grid-template-columns:1fr auto;gap:3px 10px}
+#dsc-scan-summary .dsc-ai-grid b{text-align:right}
+#dsc-scan-summary small{display:block;margin-top:6px;color:#526478}
+@media(max-width:650px){#dsc-scan-summary{grid-template-columns:1fr}}
+
+#dsc-panel .dsc-relearn-result{margin-top:6px;padding:8px 10px;background:#eef6f6;border:1px solid #cfe5e5;border-radius:6px;line-height:1.5;word-break:break-all}
+#dsc-panel .dsc-relearn-result div{margin-top:3px}

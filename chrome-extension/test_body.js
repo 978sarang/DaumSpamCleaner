@@ -1,0 +1,37 @@
+// 본문 학습 정리·색인·기준점·확인 필요 반영 시험. 실행: node test_body.js
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const c={URL,console};c.window=c;vm.createContext(c);
+for(const f of ['rules.js','ai_examples.js','ai.js','core.js'])vm.runInContext(fs.readFileSync(f,'utf8'),c);
+const A=c.DSC_AI,K=c.DSC_CORE;
+const mk=(label,i,extra={})=>({fp:label+i,label,at:1,date:i,uid:i,sender:label+i+'@x.com',features:{tokens:(label==='spam'?['dear','journal','submit','t'+i%9]:['회의','일정','자료','k'+i%9]),domains:['d'+i%5],termHits:{spam:label==='spam'?2:0,phish:0,academic:0,advertising:0},urlCount:0,hiddenCount:0},...extra});
+const many=(l,n)=>Array.from({length:n},(_,i)=>mk(l,i+1));
+const cnt=(r,l)=>r.filter(x=>x.label===l);
+let r=A.balanceImap([...many('spam',1800),...many('ham',1800)]);
+assert.deepStrictEqual([cnt(r,'spam').length,cnt(r,'ham').length,Math.min(...cnt(r,'spam').map(x=>x.date))],[750,750,1051]);
+r=A.balanceImap([...many('spam',1800),...many('ham',100)]);assert.deepStrictEqual([cnt(r,'spam').length,cnt(r,'ham').length],[1400,100]);
+r=A.balanceImap([mk('spam',1),mk('ham',1,{fp:'spam1',at:9})]);assert(r.length===1&&r[0].label==='ham');
+r=A.combineFeedback([{fp:'spam1',label:'ham',source:'undo',weight:1.5,features:null},{fp:'spam2',label:'ham',source:'auto',features:null}],[mk('spam',1),mk('spam',2)]);
+assert(r.length===2&&r.find(x=>x.fp==='spam1').label==='ham'&&r.find(x=>x.fp==='spam1').features&&r.find(x=>x.fp==='spam2').label==='spam');
+const rows=[...many('spam',40),...many('ham',40)];A.setFeedback(rows);
+for(const q of [mk('spam',77),mk('ham',78)]){const s=A.scoreBody({},q.features),best=l=>+Math.max(...cnt(rows,l).map(x=>A.bodySimilarity(q.features,x.features))).toFixed(3);assert.strictEqual(s.spamSimilarity,best('spam'));assert.strictEqual(s.hamSimilarity,best('ham'));}
+const cal=A.calibrate();assert(cal.ready&&cal.catchRate>.9&&cal.falseRate<=.01);
+A.setFeedback(many('spam',50));assert(!A.calibrate().ready);A.setFeedback(rows);
+const R=K.rulesFromSaved(null),S=mk('spam',5).features,H=mk('ham',5).features;
+const M=(id,addr,name='Someone',folderId='INBOX',subject='Hello  '+id)=>({id,subject,folderId,from:{addr,name}});
+const mails=[M('new','a@foo.com'),M('good','b@foo.com'),M('hosp','c@snubh.org'),M('sent','d@foo.com'),M('kept','e@foo.com'),M('trash','f@foo.com','x','TRASH'),M('fold','g@foo.com','x','F_1'),M('ko','h@foo.com','홍길동'),M('gone','i@foo.com')];
+const scan=mails.slice(0,8).map(m=>({sender:m.from.addr.toUpperCase(),subject:m.subject.replace('  ',' '),features:m.id==='good'?H:S}));
+const p=K.planBodyScan(R,{addrs:[],domains:[],kept:['e@foo.com']},new Set(['d@foo.com']),mails,scan,f=>A.scoreBody({},f),cal.threshold,'me@daum.net');
+assert.deepStrictEqual(Array.from(p.add,x=>x.m.id),['new']);assert(p.matched===6&&p.add[0].cat==='ask');
+const t=Date.now();A.setFeedback([...many('spam',750),...many('ham',750)]);A.calibrate();for(let i=0;i<1000;i++)A.scoreBody({},S);
+const pr=K.planBodyScan(R,{addrs:[],domains:[]},new Set(),[M('dec','x@springernature.com'),M('odd','y@bar.com')],[{sender:'x@springernature.com',subject:'Hello dec',s:.99},{sender:'y@bar.com',subject:'Hello odd',s:.95}],(_,h)=>({score:h.s,spamSimilarity:1,hamSimilarity:0}),.9,'me@daum.net');
+assert(pr.matched===2&&pr.ids.length===2&&pr.add.length===1&&pr.add[0].m.id==='odd');
+const ms=[M('hi','a@q1.com'),M('mid','b@q2.com'),M('askb','c@medlab-events.com','Anna','INBOX','Keynote'),M('ko','d@q4.com','홍길동'),M('back','e@q5.com'),M('und','f@q6.com'),M('hosp','g@snubh.org'),M('kept','h@q8.com'),M('leg','i@nature.com')];
+const sc=ms.map(m=>({sender:m.from.addr,subject:m.subject,s:m.id==='mid'?.93:m.id==='askb'?.9:.999}));
+const run=(auto)=>K.planBodyScan(R,{addrs:[],domains:[],kept:['h@q8.com'],score:{'f@q6.com':{ok:2,sp:0}}},new Set(),ms,sc,(_,h)=>({score:h.s,spamSimilarity:1,hamSimilarity:0}),.87,'me@daum.net',auto);
+let q=run({high:.98,moved:new Set(['back'])});
+assert.deepStrictEqual([Array.from(q.move,x=>x.m.id),Array.from(q.add,x=>x.m.id)],[['hi','askb'],['mid','und']]);
+q=run(null);assert(q.move.length===0&&q.add.map(x=>x.m.id).join()==='hi,mid,back,und');
+const F=K.makeClassifier(R,{addrs:[],domains:[],kept:['k@webhop.me']},new Set()),cat=(s,a,n='Some One')=>F({subject:s,from:{name:n,addr:a}}).cat;
+assert.deepStrictEqual([cat('hello','x@a.b.serveftp.com'),cat('.','zgmk@agb.com'),cat('🍠 단숨에 특별 공지 사항, 어제와는 다를 겁니다 ♨','a@b.com'),cat('Dear Eom K.-Y.: Propose a Special Issue','a@cm.ijchmed.org')],['spam','spam','spam','spam']);
+assert.deepStrictEqual([cat('.','me@gmail.com'),cat('hello','k@webhop.me'),cat('🎄 연말 인사 드립니다','a@b.com'),cat('주간 회의!!','a@b.com'),cat('.','q@snubh.org')],['clean','clean','clean','clean','hold']);
+console.log('test_body PASS · 1,500건 기준점 계산+1,000통 채점',Date.now()-t,'ms');

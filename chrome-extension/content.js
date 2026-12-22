@@ -12,6 +12,101 @@
     get: (k) => new Promise((r) => chrome.storage.local.get(k, (v) => r(v[k]))),
     set: (k, v) => new Promise((r) => chrome.storage.local.set({ [k]: v }, r)),
   };
+
+  // ---------- 로컬 AI 피드백 데이터: 본문 원문은 저장하지 않고 특징값만 저장 ----------
+  const AI_FEEDBACK_KEY = "dsc_ai_feedback_v1";
+  const AI_CAPTURE_KEY = "dsc_ai_capture_state_v1";
+  const aiFingerprint = (m) => [String(m?.from?.addr||'').toLowerCase().trim(), String(m?.subject||'').toLowerCase().replace(/\s+/g,' ').trim()].join('|');
+  // IMAP 본문 학습분은 직접 판정과 따로 저장 → 대량 학습이 직접 고친 기록을 밀어내지 않음 (v1.13.11)
+  const AI_IMAP_KEY = "dsc_ai_imap_v1";
+  async function allFeedback(){ return window.DSC_AI.combineFeedback((await store.get(AI_FEEDBACK_KEY))||[], (await store.get(AI_IMAP_KEY))||[]); }
+  async function loadAIFeedback(){ const rows=await allFeedback(); window.DSC_AI.setFeedback(rows); return rows; }
+  async function importImapRows(list){
+    const add=[];
+    for(const r of list){
+      if(!r||!["spam","ham"].includes(r.label)||!r.features||!Array.isArray(r.features.tokens)||!r.features.termHits) continue;
+      const m={subject:r.subject,from:{addr:r.sender}};
+      add.push({fp:aiFingerprint(m),label:r.label,source:"imap",weight:1,at:Date.parse(r.at)||0,date:Number(r.date)||0,uid:Number(r.uid)||0,
+        subject:String(r.subject||'').slice(0,300),sender:String(r.sender||'').toLowerCase().slice(0,200),features:r.features});
+    }
+    const kept=window.DSC_AI.balanceImap([...((await store.get(AI_IMAP_KEY))||[]),...add]);
+    await store.set(AI_IMAP_KEY,kept); await loadAIFeedback();
+    return { read:add.length, spam:kept.filter(x=>x.label==="spam").length, ham:kept.filter(x=>x.label==="ham").length };
+  }
+  async function addAIFeedback(m,label,source='user',features=null){
+    if(!m || !['spam','ham'].includes(label)) return;
+    const rows=(await store.get(AI_FEEDBACK_KEY))||[];
+    const fp=aiFingerprint(m), old=rows.findIndex(x=>x.fp===fp);
+    const item={fp,label,source,weight:source==='auto'?0.35:source==='undo'?1.5:1,at:Date.now(),subject:String(m.subject||'').slice(0,300),sender:String(m.from?.addr||'').slice(0,200),features:features||null};
+    if(old>=0) {
+      const prev=rows[old];
+      // 메타데이터만 있는 후속 기록으로 이미 학습한 본문 특징을 지우지 않는다.
+      if(!features && prev.features) item.features=prev.features;
+      if(source==='auto' && prev.source!=='auto') return;
+      rows[old]=item;
+    } else rows.push(item);
+    // 1,500건을 넘으면 자동 기록부터 버리고 직접 판정은 남김
+    let over=rows.length-1500; const kept=over>0?rows.filter(x=>!(over>0&&x.source==='auto'&&over--)).slice(-1500):rows;
+    await store.set(AI_FEEDBACK_KEY,kept); await loadAIFeedback();
+  }
+  async function saveBodyFeedback(meta,label){
+    const f=window.DSC_AI?.extractBodyFeatures(meta.body,meta.html||'');
+    if(!f) throw new Error('본문 특징을 추출하지 못했습니다.');
+    await addAIFeedback({subject:meta.subject,from:{addr:meta.senderEmail,name:meta.senderName}},label,'user',f);
+    const cap=(await store.get(AI_CAPTURE_KEY))||{count:0}; cap.count=(cap.count||0)+1;cap.lastAt=Date.now();await store.set(AI_CAPTURE_KEY,cap);
+    return f;
+  }
+  loadAIFeedback().catch(()=>{});
+
+  // Daum 읽기 화면에서 사용자가 명시적으로 선택한 경우에만 본문을 로컬 분석.
+  // 비공개 API endpoint를 추측해 호출하지 않으며, 본문 원문은 저장·전송하지 않습니다.
+  function installLocalBodyCapture(){
+    if(document.getElementById('dsc-ai-body-tools')) return;
+    const panel=document.createElement('div');panel.id='dsc-ai-body-tools';
+    panel.style.cssText='position:fixed;right:18px;bottom:92px;z-index:2147483646;background:#202b3a !important;color:#ffffff !important;padding:10px 12px;border-radius:10px;box-shadow:0 3px 16px #0005;font:12px/1.4 Arial,sans-serif;display:none;max-width:260px';
+    panel.innerHTML='<div style="font-weight:600;margin-bottom:6px">메일 본문 로컬 AI 학습</div><div id="dsc-ai-body-msg" style="margin-bottom:7px">읽기 화면에서 본문을 감지하면 사용할 수 있습니다.</div><div style="display:flex;gap:6px"><button data-label="spam">스팸 학습</button><button data-label="ham">정상 학습</button></div><div style="font-size:10px;opacity:.75;margin-top:6px">본문 원문은 저장하거나 외부로 보내지 않습니다.</div>';
+    document.body.appendChild(panel);
+    panel.querySelectorAll('button').forEach(b=>{b.style.cssText='border:1px solid #ffffff !important;border-radius:6px !important;padding:8px 12px !important;cursor:pointer !important;color:#ffffff !important;font:600 13px/1.4 Arial,sans-serif !important;background-color:'+(b.dataset.label==='spam'?'#b91c1c':'#166534')+' !important;';b.onclick=async()=>{try{const meta=window.__DSC_BODY_META;if(!meta)throw new Error('분석할 본문을 찾지 못했습니다.');const f=await saveBodyFeedback(meta,b.dataset.label);panel.querySelector('#dsc-ai-body-msg').textContent=`학습 완료 · 본문 ${f.length}자 · URL ${f.urlCount}개 · 누적 피드백 ${window.DSC_AI.feedbackCount}건`; }catch(e){panel.querySelector('#dsc-ai-body-msg').textContent='실패: '+e.message;}};});
+    const findBody=()=>{
+      // Clear stale selection immediately on every scan, including navigation to list.
+      panel.style.display='none'; window.__DSC_BODY_META=null;
+      // Prefer explicit body containers. Avoid choosing page-level ancestors merely
+      // because they contain the largest amount of text.
+      const selectors=['[class*="mail_body"]','[class*="mailBody"]','[id*="mail_body"]','[id*="mailBody"]'];
+      const excluded='nav,header,footer,aside,[role="navigation"],[class*="toolbar"],[class*="header"],[class*="footer"],[class*="sidebar"],[class*="list"]';
+      const candidates=new Map();
+      for(const sel of selectors){try{document.querySelectorAll(sel).forEach(n=>{
+        if(n.closest(excluded) || (n.getClientRects && !n.getClientRects().length))return;
+        const t=(n.innerText||'').trim();
+        if(t.length>=120&&t.length<=60000)candidates.set(n,t);
+      });}catch{}}
+      // Remove candidates that are ancestors of another candidate; the actual
+      // message body is normally the more specific descendant.
+      let ranked=[...candidates.entries()].filter(([n])=>![...candidates.keys()].some(o=>o!==n&&n.contains(o)));
+      ranked=ranked.map(([n,t])=>({n,t,score:(n.matches('[class*="mail_body"],[class*="mailBody"],[id*="mail_body"],[id*="mailBody"]')?100000:0)+Math.min(t.length,12000)-Math.max(0,t.length-20000)*2}));
+      ranked.sort((a,b)=>b.score-a.score);
+      let node=ranked[0]?.n;
+      if(!node)return;
+      const body=(node.innerText||'').trim();if(body.replace(/https?:\/\/\S+/gi,'').replace(/[^a-zA-Z0-9가-힣]/g,'').length<20)return;
+      const html=node.innerHTML||'';
+      // Extract sender only from semantically labelled sender fields; never scan
+      // the whole page where recipient addresses or body addresses may come first.
+      const senderNode=document.querySelector('[data-testid*="sender"],[class*="sender_email"],[class*="senderEmail"],[class*="from_email"],[class*="fromEmail"],[aria-label*="보낸 사람"]');
+      const senderText=(senderNode?.getAttribute('email')||senderNode?.getAttribute('data-email')||senderNode?.innerText||'').trim();
+      const senderEmail=(senderText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)||[])[0]||'';
+      const subjectNode=document.querySelector('[data-testid*="subject"],[class*="mail_subject"],[class*="mailSubject"],[class*="subject"] h1,[class*="subject"] h2,[class*="subject"]');
+      const subject=(subjectNode?.innerText||'').trim().slice(0,300)||'';
+      const senderName=(senderNode?.innerText||'').replace(senderEmail,'').trim().slice(0,150);
+      window.__DSC_BODY_META={body,html,subject,senderEmail,senderName};
+      const features=window.DSC_AI?.extractBodyFeatures(body,html);
+      const bodyScore=window.DSC_AI?.scoreBody({subject,from:{addr:senderEmail,name:senderName}},features);
+      const typeText=(bodyScore?.types||[]).join(', ')||'특정 유형 신호 없음';
+      panel.style.display='block';panel.querySelector('#dsc-ai-body-msg').textContent=`본문 감지 · ${body.length.toLocaleString()}자 · AI 지표 ${bodyScore?.score??0} · 유형 ${typeText} · 라벨을 직접 선택하세요.`;
+    };
+    const obs=new MutationObserver(records=>{if(records.every(r=>panel.contains(r.target)||r.target===panel))return;panel.style.display='none';window.__DSC_BODY_META=null;clearTimeout(window.__dscBodyTimer);window.__dscBodyTimer=setTimeout(findBody,700);});
+    obs.observe(document.documentElement,{childList:true,subtree:true});setTimeout(findBody,1000);
+  }
+  installLocalBodyCapture();
   // 사용자가 바꾼 부분(추가/삭제)만 저장 → 업데이트로 늘어난 기본 규칙도 계속 적용됨 (core.js)
   async function loadRules() { return window.DSC_CORE.rulesFromSaved(await store.get(STORE_KEY)); }
   async function saveRules(R) { await store.set(STORE_KEY, window.DSC_CORE.savedFromRules(R)); }
@@ -59,7 +154,7 @@
   // ---------- 판정·학습: core.js (PC·앱 공통) ----------
   const { LIST_KEYS, rulesFromSaved, savedFromRules, lc, domainOf, domMatch, rootDomain, normSubj, makeClassifier, learnFromSpam,
     MAX_ACC, normAcc, learnScored, deriveLearned, bumpScorePure, detectUndoPure, classifyRows, markSeenPure, rememberMovedPure,
-    slim, uniq, mergeAcct, mergeSaved, mergeItems, statsBump, statsJudged, statsBackfillLog, statsSummary } = window.DSC_CORE;
+    planBodyScan, mailKey, slim, uniq, mergeAcct, mergeSaved, mergeItems, statsBump, statsJudged, statsBackfillLog, statsSummary } = window.DSC_CORE;
 
   // ---------- 공통: 검사 ----------
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -116,8 +211,11 @@
   async function detectUndo(mails) {
     const st = await getSt();
     const R = await loadRules();
+    const movedBefore = new Set(st.moved || []), undoneBefore = new Set(st.undone || []);
+    const newlyRestored = mails.filter((m) => movedBefore.has(m.id) && !undoneBefore.has(m.id) && m.folderId !== "SPAM" && m.folderId !== "TRASH");
     const r = detectUndoPure(st, R, mails);
     if (!r.n) return 0;
+    for (const m of newlyRestored) await addAIFeedback(m, "ham", "undo");
     await setSt(st);
     if (r.rulesChanged) await saveRules(R);
     return r.n;
@@ -154,8 +252,8 @@
   // 새로 온 메일 (v1.9.0): 최근 2주 안의 메일을 매번 모두 훑고, 아직 판정하지 않은 메일(ID 기준)은 전부 판정
   //  - 받은 시간 기준으로 끊지 않음: 보낸 날짜를 꾸민 스팸·늦게 배달된 메일·같은 초에 받은 메일도 빠지지 않게
   //  - '안읽은메일'함도 함께 훑어서 목록 깊숙이 있는 새 메일까지 확인
-  async function fetchNew(st) {
-    const cut = cutoffT();
+  async function fetchNew(st, days = AUTO_DAYS) {
+    const cut = toT(new Date(Date.now() - days * 86400000));
     const seen = new Set(st.seen || []);
     const out = new Map();
     let scanned = 0;
@@ -203,6 +301,7 @@
 
   // 분류: 이미 검사한 메일(ID 기억)은 건너뜀
   async function classify(mails, say) {
+    await loadAIFeedback();
     const c = await getContext(false, say);
     const st = await getSt();
     const { rows, fresh, judged } = classifyRows(c.R, c.learned, c.sentTo, st, mails);
@@ -259,6 +358,9 @@
       await moveToSpam(spam.map((r) => r.m.id));
       await rememberMoved(spam.map((r) => r.m.id));
       await addLog(spam, how);
+      // 기존 규칙에 의해 자동 이동된 사례는 AI에 낮은 가중치의 약한 양성으로 기록.
+      // AI 점수 자체는 이동 결정에 관여하지 않습니다.
+      for (const r of spam) await addAIFeedback(r.m, "spam", "auto");
       await stat((st) => statsBump(st, "autoMoved", spam.length));
     }
     await addPending(rows.filter((r) => r.cat !== "spam"));
@@ -290,13 +392,58 @@
       // 스팸메일함 이동이 끝난 뒤에만 '검사함'으로 기록 → 실패하면 다음 번에 다시 시도
       if (mails.length) await markSeen(mails, st.oldest ? null : { oldestOff: offEnd });
       await store.set("dsc_last", { t: Date.now(), moved: r.spam, fresh: r.fresh });
+      try { await autoBody(); } catch (e) { if (isDead(e)) throw e; }   // 본문 검사가 실패해도 규칙 정리는 그대로
       refreshFab();
-      if (panel.classList.contains("open")) loadPendingIntoPanel();
+      if (panel.classList.contains("open")) $("#dsc-scan-summary").hidden=true;
+      loadPendingIntoPanel();
     } catch (e) {
       if (isDead(e)) return showReload();
       await store.set("dsc_last", { t: Date.now(), error: e.message });
       refreshFab();
     } finally { state.busy = false; }
+  }
+
+  // ---------- 자동 본문 검사 (v1.14.0) ----------
+  // PC 프로그램이 매긴 점수를 읽어 확실한 스팸은 스팸메일함으로, 애매한 메일은 '확인 필요'로. 한 번 본 메일은 다시 올리지 않음
+  const BODY_ST = "dsc_body_status_v1", BODY_DONE = "dsc_body_done_v2", BODY_MOVE = "dsc_body_move";
+  const readScores = () => new Promise((r) => chrome.runtime.sendMessage("dsc-body-scores", (j) => { void chrome.runtime.lastError; r(j && j.schema === "dsc-body-scores-v1" && Array.isArray(j.rows) ? j : null); }));
+  async function autoBody() {
+    const j = await readScores();
+    const prev = await store.get(BODY_ST);
+    if (!j) { if (prev) await store.set(BODY_ST, null); return; }
+    const key = (r) => mailKey(r.sender, r.subject) + "|" + (r.date || 0);
+    const done = (await store.get(BODY_DONE)) || {};
+    const sus = j.rows.filter((r) => r.s > j.threshold && (done[key(r)] || 0) < 5);   // 목록에서 못 찾으면 5번까지 다시 찾음
+    let added = 0, nMoved = 0;
+    if (sus.length) {
+      const c = await getContext(false);
+      const { mails } = await fetchNew({ seen: [] }, (j.days || 14) + 1);
+      const p = planBodyScan(c.R, c.learned, c.sentTo, mails, sus, (_, h) => ({ score: h.s, spamSimilarity: 1, hamSimilarity: 0 }), j.threshold, await getAccount(),
+        (await store.get(BODY_MOVE)) !== false ? { high: j.high || 2, moved: new Set((await getSt()).moved || []) } : null);
+      if (p.move.length) {
+        const ids = p.move.map((r) => r.m.id);
+        await moveToSpam(ids); await rememberMoved(ids); await addLog(p.move, "자동(본문)");
+        for (const r of p.move) await addAIFeedback(r.m, "spam", "auto");
+        await stat((st) => statsBump(st, "autoMoved", ids.length));
+        await dropPending(ids); nMoved = ids.length;
+      }
+      const have = new Set(((await store.get("dsc_pending")) || []).map((x) => x.m.id));
+      const add = p.add.filter((r) => !have.has(r.m.id));
+      await addPending(add); added = add.length;
+      const found = new Set(mails.filter((m) => p.ids.includes(m.id)).map((m) => mailKey(m.from?.addr, m.subject)));
+      for (const r of sus) done[key(r)] = found.has(mailKey(r.sender, r.subject)) ? 9 : (done[key(r)] || 0) + 1;
+      const live = new Set(j.rows.map(key));
+      for (const k of Object.keys(done)) if (!live.has(k)) delete done[k];
+      await store.set(BODY_DONE, done);
+    }
+    await store.set(BODY_ST, { at: j.at, status: j.status, n: j.rows.length, total: (prev?.total || 0) + added, moved: (prev?.moved || 0) + nMoved });
+  }
+  function bodyStatusText(b) {
+    if (!b) return "";
+    if (b.status === "login") return " · ⚠️ 본문 검사: 로그인 거부 (auto_body_setup.bat 다시 설정)";
+    if (b.status === "seen") return " · ⚠️ 본문 검사 중단 (읽음 표시 변경 감지)";
+    if (Date.now() - b.at > 40 * 60000) return " · ⚠️ 본문 검사 멈춤 (auto_body_setup.bat 확인)";
+    return ` · 본문 검사 ${b.status === "ok" ? "작동 중" : "재연결 중"} (${new Date(b.at).toLocaleTimeString()}, 자동 이동 ${b.moved || 0}통 · 확인 필요 ${b.total}통)`;
   }
 
   // ---------- UI ----------
@@ -324,11 +471,13 @@
       <label class="dsc-auto"><input type="checkbox" id="dsc-autochk"> ${INTERVAL_MIN}분마다 자동 정리</label>
       <span class="dsc-sp"></span>
       <label title="자동 정리가 하지 않는 2주 이전 메일을, 지난번에 멈춘 곳부터 이어서 검사합니다">이전 메일 <select id="dsc-max"><option>300</option><option selected>1000</option><option>3000</option><option>10000</option></select>건</label>
-      <button id="dsc-scan" class="dsc-pri">이어서 검사</button>
+      <button id="dsc-now" class="dsc-pri">지금 검사</button>
+      <button id="dsc-scan">이어서 검사</button>
       <button id="dsc-rules">규칙 관리</button>
       <button id="dsc-close">✕</button>
     </div>
     <div id="dsc-status"></div>
+    <div id="dsc-scan-summary" hidden><section class="dsc-ai-summary"><h4>검사 결과</h4><div id="dsc-now-summary">아직 기록 없음</div></section><section class="dsc-ai-summary"><h4>AI 학습 현황</h4><div id="dsc-ai-summary-data"></div></section></div>
     <div class="dsc-tabs"></div>
     <div id="dsc-list"></div>
     <div class="dsc-foot">
@@ -365,11 +514,12 @@
     const auto = last ? (last.error ? `⚠️ 마지막 자동 정리 오류: ${esc(last.error)}` :
       `마지막 자동 정리 ${new Date(last.t).toLocaleTimeString()} — 새 메일 ${last.fresh ?? 0}건 확인, 스팸메일함 ${last.moved}건`) :
       `${INTERVAL_MIN}분마다 최근 ${AUTO_DAYS}일 안에 온 새 메일만 정리합니다. 첫 실행을 기다리는 중…`;
+    const bodyMsg = bodyStatusText(await store.get(BODY_ST));
     const lb = await store.get("dsc_lastBackup");
     const fresh = !st.acc && !st.seen && !(await store.get(STORE_KEY));
     const tip = fresh ? `<br>💡 새로 설치했나요? 예전에 저장한 백업이 있으면 [규칙 관리] → [백업 파일 불러오기]로 학습 내용을 이어갈 수 있습니다.`
       : (!lb || Date.now() - lb > 30 * 86400000) ? `<br><small>💾 학습 내용 백업을 권장합니다: [규칙 관리] → [백업 파일 저장] (${lb ? "마지막 " + new Date(lb).toLocaleDateString() : "아직 없음"})</small>` : "";
-    status((msg ? msg + "<br>" : "") + auto + ` <small>· ${range}${st.end ? " (마지막 메일까지 완료)" : ""}</small>` + tip);
+    status((msg ? msg + "<br>" : "") + auto + bodyMsg + ` <small>· ${range}${st.end ? " (마지막 메일까지 완료)" : ""}</small>` + tip);
     if (!state.rows.some((r) => r.cat === curTab) && curTab !== "log")
       curTab = ["spam", "ask", "hold"].find((c) => state.rows.some((r) => r.cat === c)) || curTab;
     render();
@@ -479,7 +629,7 @@
       el.querySelectorAll(".dsc-ask button").forEach((b) => (b.onclick = async () => {
         state.choice[r.m.id] = b.dataset.a; r.sel = b.dataset.a === "spam";
         await rememberChoice(r.m, b.dataset.a);
-        if (b.dataset.a === "ok") { await bumpScore([r], "ok"); await stat((st) => statsBump(st, "userOk", 1)); }
+        if (b.dataset.a === "ok") { await bumpScore([r], "ok"); await addAIFeedback(r.m, "ham", "user"); await stat((st) => statsBump(st, "userOk", 1)); }
         if (b.dataset.a === "ok") { state.rows = state.rows.filter((x) => x !== r); await dropPending([r.m.id]); }
         render();
       }));
@@ -514,10 +664,35 @@
     $("#dsc-ok").disabled = n === 0;
   }
 
+  // 즉시 검사: 자동 이동 없이 검토 목록에만 표시한다.
+  $("#dsc-now").onclick = async () => {
+    const btn = $("#dsc-now");
+    if (state.busy) { status("다른 검사가 진행 중입니다. 잠시 후 다시 시도하세요."); return; }
+    showScanView(); await refreshScanSummary("now");
+    btn.disabled = true; state.busy = true;
+    try {
+      const st = await getSt();
+      const { mails, offEnd } = await fetchNew(st, 3);
+      const { rows, fresh, judged } = await classify(mails, status);
+      await addRecent(judged, "지금 검사");
+      await stat(st => statsJudged(st, judged));
+      await addPending(rows);
+      if (mails.length) await markSeen(mails, st.oldest ? null : { oldestOff: offEnd });
+      const count = k => rows.filter(r => r.cat === k).length;
+      await store.set('dsc_last_now_result_v1',{at:Date.now(),fresh,spam:count('spam'),ask:count('ask'),hold:count('hold'),clean:count('clean')});
+      await refreshScanSummary("now");
+      if (count("spam")) curTab = "spam";
+      await loadPendingIntoPanel(`지금 검사 완료: ${fresh}건, 스팸 ${count("spam")}건, 확인 필요 ${count("ask")}건, 보류 ${count("hold")}건. 자동 이동하지 않았습니다.`);
+      refreshFab();
+    } catch(e) { status("검사 실패: " + errMsg(e)); }
+    finally { btn.disabled = false; state.busy = false; }
+  };
+
   // 이전 메일(2주 이전 포함): 지난번에 멈춘 곳부터 이어서 검사 → 목록으로 보여주고 직접 확인 후 이동
   $("#dsc-scan").onclick = async () => {
     const btn = $("#dsc-scan");
     if (state.busy) { status("자동 정리가 실행 중입니다. 잠시 후 다시 눌러 주세요."); return; }
+    showScanView(); await refreshScanSummary("older");
     btn.disabled = true; state.busy = true;
     try {
       const st = await getSt();
@@ -530,6 +705,8 @@
       await addPending(rows);                      // 스팸도 바로 지우지 않고 목록에 올림
       await markSeen(mails, { oldestOff: lastIdx, end });
       const c = (k) => rows.filter((r) => r.cat === k).length;
+      await store.set('dsc_last_older_result_v1',{at:Date.now(),fresh,spam:c('spam'),ask:c('ask'),hold:c('hold'),clean:c('clean')});
+      await refreshScanSummary('older');
       curTab = c("spam") ? "spam" : curTab;
       await loadPendingIntoPanel(`✅ 이전 메일 ${mails.length}건 검사 (새로 확인 ${fresh}건): 스팸 ${c("spam")}건, 확인 필요 ${c("ask")}건, 보류 ${c("hold")}건` +
         (end ? " — 가장 오래된 메일까지 끝났습니다." : " — 다시 누르면 그다음부터 이어서 검사합니다."));
@@ -552,7 +729,7 @@
     const sel = selectedHere();
     if (!sel.length || curTab !== "ask") return;
     if (!confirm(`${sel.length}건을 정상으로 처리합니다.\n이 보낸 사람들은 다음부터 묻지 않습니다. 진행할까요?`)) return;
-    for (const r of sel) { state.choice[r.m.id] = "ok"; await rememberChoice(r.m, "ok"); }
+    for (const r of sel) { state.choice[r.m.id] = "ok"; await rememberChoice(r.m, "ok"); await addAIFeedback(r.m, "ham", "user"); }
     await bumpScore(sel, "ok");
     await stat((st) => statsBump(st, "userOk", sel.length));
     const ids = sel.map((r) => r.m.id);
@@ -581,6 +758,7 @@
       await moveToSpam(sel.map((r) => r.m.id));
       await rememberMoved(sel.map((r) => r.m.id));
       await addLog(sel, "직접");
+      for (const r of sel) await addAIFeedback(r.m, "spam", "user");
       // 확인 필요에서 옮긴 메일의 보낸 사람은 다음부터 바로 스팸
       for (const r of sel) if (r.cat === "ask") await rememberChoice(r.m, "spam");
       await bumpScore(sel, "sp");                                    // 옮긴 주소 → 스팸 +1
@@ -646,6 +824,46 @@
     return { from: j.version, savedAt: j.savedAt };
   }
 
+  async function refreshScanSummary(mode){
+    const target=panel.querySelector('#dsc-now-summary');
+    const result=await store.get(mode==='older'?'dsc_last_older_result_v1':'dsc_last_now_result_v1');
+    target.textContent=result?`${new Date(result.at).toLocaleString()} · 신규 ${result.fresh}건 · 스팸 ${result.spam} · 확인 필요 ${result.ask} · 보류 ${result.hold} · 정상 ${result.clean}`:'아직 검사 기록 없음';
+    await refreshAISummary();
+  }
+  function showScanView(){
+    $('#dsc-rulebox').hidden=true;
+    $('#dsc-scan-summary').hidden=false;
+    panel.querySelector('.dsc-tabs').hidden=false;
+    $('#dsc-list').hidden=false;
+    panel.querySelector('.dsc-foot').hidden=false;
+  }
+    async function refreshAISummary(){
+      const target=panel.querySelector('#dsc-ai-summary-data'); if(!target)return;
+      const rows=await allFeedback();
+      const body=rows.filter(r=>r.features && Array.isArray(r.features.tokens));
+      const count=(list,label)=>list.filter(r=>r.label===label).length;
+      const last=body.reduce((m,r)=>Math.max(m,Number(r.at)||0),0);
+      const markup=`<div class="dsc-ai-grid"><span>기본 학습 사례</span><b>${window.DSC_AI?.trainingCount??0}건</b><span>저장된 피드백</span><b>${rows.length}건</b><span>본문 특징 학습</span><b>${body.length}건</b><span>본문 학습 — 스팸</span><b>${count(body,'spam')}건</b><span>본문 학습 — 정상</span><b>${count(body,'ham')}건</b><span>메타데이터만 있는 피드백</span><b>${rows.length-body.length}건</b><span>마지막 본문 학습</span><b>${last?esc(new Date(last).toLocaleString()):'없음'}</b></div><small>현재 저장된 피드백 기준. 기본 사례와 본문 학습은 별도이며 자동 본문 검사는 별도의 통계 모델을 씁니다.</small>`;
+      target.innerHTML=markup;
+      const rulesTarget=panel.querySelector("#dsc-rules-ai-data"); if(rulesTarget) rulesTarget.innerHTML=markup;
+    }
+  // IMAP으로 읽은 받은 메일의 본문 점수를 목록에 반영 — '확인 필요'에만 올리고 옮기지는 않음 (v1.13.11)
+  async function applyBodyScan(scan,days,threshold,say){
+    const c=await getContext(false,say);
+    say("받은 메일 목록과 맞춰 보는 중…");
+    const { mails }=await fetchNew({seen:[]},days+1);
+    const self=await getAccount();
+    const p=planBodyScan(c.R,c.learned,c.sentTo,mails,scan,(f)=>window.DSC_AI.scoreBody({},f),threshold,self);
+    const pend=(await store.get("dsc_pending"))||[], have=new Set(pend.map(x=>x.m.id));
+    for(const x of pend) if(x.cat==="ask"&&p.notes[x.m.id]&&!/^본문이 스팸과/.test(x.why||"")) x.why=String(x.why||"").replace(/ · 본문 점수 .*$/,"")+" · "+p.notes[x.m.id];
+    await store.set("dsc_pending",pend);
+    const fresh=p.add.filter(r=>!have.has(r.m.id));
+    await addPending(fresh);
+    if(fresh.length) curTab="ask";
+    await loadPendingIntoPanel(); refreshFab();
+    return `받은 메일 본문 검사: ${scan.length}건 중 ${p.matched}건을 목록에서 찾음 · 스팸과 비슷 ${p.suspicious}건 · 확인 필요에 새로 추가 ${fresh.length}건`;
+  }
+
   // ---------- 규칙 관리 ----------
   const FIELDS = [
     ["blockAddresses", "스팸 주소 (한 줄에 하나)"],
@@ -669,12 +887,18 @@
       `<div class="dsc-note">줄을 다른 칸으로 옮기면 확실/불확실이 바뀌고, 지우면 다시 배우지 않습니다. (이 계정의 스팸메일함 학습 결과)</div>` +
       `<label style="grid-column:1/-1">주소별 판단 점수 (주소 스팸횟수 정상점수) — 보류 칸에서 옮기면 스팸+1, 숨기면 정상+1, 스팸해제로 되돌리면 정상+2. 줄을 지우면 초기화
         <textarea data-score="1">${esc(Object.entries(stL.score || {}).map(([a, o]) => `${a} ${o.sp || 0} ${o.ok || 0}`).join("\n"))}</textarea></label>` +
-      `<div><button id="dsc-rsave" class="dsc-pri">저장</button> <button id="dsc-rreset">기본값으로</button>
-      <span style="margin-left:24px"></span><button id="dsc-relearn">스팸메일함 다시 학습</button> <button id="dsc-seenreset">검사 기록 초기화</button>
-      <span style="margin-left:24px"></span><button id="dsc-export">백업 파일 저장</button> <button id="dsc-import">백업 파일 불러오기</button>
-      <input type="file" id="dsc-importfile" accept=".json,application/json" hidden>
-      <small id="dsc-backupinfo"></small></div>`;
+      `      <section class="dsc-ai-summary"><h4>AI 학습 현황</h4><div id="dsc-rules-ai-data"></div></section><section class="dsc-actions"><h4>규칙 저장</h4><div><button id="dsc-rsave" class="dsc-pri">규칙 저장</button> <button id="dsc-rreset">기본 규칙 복원</button></div>
+      <h4>학습 관리</h4><div><button id="dsc-relearn">스팸메일함 다시 학습</button> <label style="display:inline"><input type="checkbox" id="dsc-bodymove" style="width:auto"> 본문 점수가 높은 스팸은 자동으로 옮기기</label></div><div class="dsc-note">본문 일괄 학습은 PC의 <b>run_imap_learner.bat</b>(IMAP 학습 프로그램)으로 합니다. 스팸편지함은 스팸으로, 직접 정리해 둔 폴더는 정상으로 골라 학습하고, 최근 받은 메일의 본문도 함께 검사합니다. 결과 파일을 아래 [IMAP 학습 결과 가져오기]로 불러오면 본문이 스팸과 비슷한 메일이 '확인 필요'에 올라옵니다(자동 이동 없음). 메일은 읽기 전용으로만 열어서 읽음 표시가 바뀌지 않습니다.</div>
+      <h4>백업 및 가져오기</h4><div><button id="dsc-imap-import">IMAP 학습 결과 가져오기</button> <button id="dsc-export">백업 파일 저장</button> <button id="dsc-import">백업 파일 불러오기</button></div>
+      <h4>검사 기록</h4><div><button id="dsc-seenreset">검사 기록 초기화</button></div>
+      <input id="dsc-imap-file" type="file" accept=".json,application/json" hidden><input type="file" id="dsc-importfile" accept=".json,application/json" hidden>
+      <div id="dsc-backupinfo" role="status"></div></section>`;
+    $('#dsc-scan-summary').hidden=true;
     box.hidden = false;
+    await refreshAISummary();
+    const bm = box.querySelector("#dsc-bodymove");
+    bm.checked = (await store.get(BODY_MOVE)) !== false;
+    bm.onchange = () => store.set(BODY_MOVE, bm.checked);
     box.querySelector("#dsc-rsave").onclick = async () => {
       box.querySelectorAll("textarea[data-k]").forEach((ta) => (R[ta.dataset.k] = ta.value.split("\n").map((s) => s.trim()).filter(Boolean)));
       await saveRules(R);
@@ -710,11 +934,33 @@
       }
       await setSt(st);
       box.hidden = true;
-      status("규칙을 저장했습니다. [검사 시작]을 다시 눌러 주세요.");
+      status("규칙을 저장했습니다.");
     };
     const lb = await store.get("dsc_lastBackup");
     box.querySelector("#dsc-backupinfo").textContent = lb ? ` 마지막 백업: ${new Date(lb).toLocaleDateString()}` : " 아직 백업한 적 없음";
     box.querySelector("#dsc-export").onclick = async () => { await exportBackup(); status("백업 파일을 다운로드 폴더에 저장했습니다. 확장프로그램을 다시 설치할 때 [백업 파일 불러오기]로 이어서 쓸 수 있습니다."); box.hidden = true; };
+    box.querySelector("#dsc-imap-import").onclick = () => box.querySelector("#dsc-imap-file").click();
+    box.querySelector("#dsc-imap-file").onchange = async e => {
+      const f=e.target.files[0]; if(!f) return;
+      const info=box.querySelector("#dsc-backupinfo");
+      if(state.busy){ info.textContent="다른 검사가 진행 중입니다. 잠시 후 다시 선택하세요."; e.target.value=""; return; }
+      state.busy=true;
+      try {
+        const j=JSON.parse(await f.text());
+        if(j.schema!=="dsc-imap-body-v1" || !Array.isArray(j.rows)) throw new Error("지원하지 않는 학습 파일입니다.");
+        info.textContent="학습 결과를 가져오는 중…";
+        const n=await importImapRows(j.rows);
+        const cal=window.DSC_AI.calibrate();
+        const lines=[`✅ 본문 학습 ${n.read}건을 읽었습니다. 저장: 스팸 ${n.spam}건 · 정상 ${n.ham}건`];
+        if(cal.ready) lines.push(`모의 채점: 스팸 ${Math.round(cal.catchRate*100)}% 포착 · 정상 메일 오판 ${(cal.falseRate*100).toFixed(1)}% (기준 ${Math.round(cal.threshold*100)}점)`);
+        else lines.push(`⚠️ 본문 점수를 쓰려면 스팸과 정상이 각각 ${cal.need}건 이상 필요합니다 (지금 스팸 ${cal.spam} · 정상 ${cal.ham}).`);
+        const scan=j.scan&&Array.isArray(j.scan.rows)?j.scan.rows.filter(r=>r&&r.features&&Array.isArray(r.features.tokens)&&r.features.termHits):[];
+        if(cal.ready&&scan.length) lines.push(await applyBodyScan(scan,Math.min(60,Number(j.scan.days)||14),cal.threshold,t=>{info.textContent=t;}));
+        else if(!scan.length) lines.push("받은 메일 본문 검사 결과는 파일에 없습니다.");
+        await refreshAISummary(); info.innerHTML=lines.map(esc).join("<br>"); status(lines.map(esc).join("<br>"));
+      } catch(err) { info.textContent="가져오기 실패: "+err.message; status("가져오기 실패: "+esc(err.message)); }
+      finally { state.busy=false; e.target.value=""; }
+    };
     box.querySelector("#dsc-import").onclick = () => box.querySelector("#dsc-importfile").click();
     box.querySelector("#dsc-importfile").onchange = async (e) => {
       const f = e.target.files[0]; if (!f) return;
@@ -722,7 +968,41 @@
       catch (err) { status("⚠️ 불러오기 실패: " + esc(err.message)); }
     };
     box.querySelector("#dsc-relearn").onclick = async () => {
-      try { const c = await getContext(true, status); const l = c.learned; status(`스팸메일함을 학습했습니다. 주소 확실 ${l.addrs.length} · 불확실 ${l.addrsU.length} / 도메인 확실 ${l.domains.length} · 불확실 ${l.domainsU.length}`); } catch (e) { status("⚠️ " + errMsg(e)); }
+      const info = box.querySelector("#dsc-backupinfo");
+      try {
+        // 학습 전 상태를 기억해 두었다가 무엇이 바뀌었는지 보여 줌 (v1.13.7)
+        const st0 = await getSt();
+        const k0 = new Set(st0.ctx?.kept || []), s0 = new Set(st0.ctx?.sentTo || []);
+        const b = deriveLearned(st0, k0, s0);
+        const ids0 = new Set(st0.accIds || []);
+        info.textContent = "스팸메일함 학습 중…";
+        const c = await getContext(true, status);
+        const l = c.learned, st1 = await getSt();
+        const newMails = (st1.accIds || []).filter((id) => !ids0.has(id)).length;
+        const setOf = (x) => new Set(x);
+        const added = (now, ...before) => { const B = new Set(before.flatMap((x) => x)); return now.filter((x) => !B.has(x)); };
+        const promoted = (now, beforeU) => { const U = setOf(beforeU); return now.filter((x) => U.has(x)); };
+        const demoted = (nowU, beforeSure) => { const S = setOf(beforeSure); return nowU.filter((x) => S.has(x)); };
+        const ch = {
+          "새 주소 — 확실(바로 스팸)": added(l.addrs, b.addrs, b.addrsU),
+          "새 주소 — 불확실(확인 필요)": added(l.addrsU, b.addrs, b.addrsU),
+          "불확실 → 확실로 올라간 주소": promoted(l.addrs, b.addrsU),
+          "새 도메인 — 확실": added(l.domains, b.domains, b.domainsU),
+          "새 도메인 — 불확실": added(l.domainsU, b.domains, b.domainsU),
+          "불확실 → 확실로 올라간 도메인": promoted(l.domains, b.domainsU),
+          "확실 → 불확실로 내려간 도메인 (정리한 폴더·보낸 메일 주소와 겹침)": demoted(l.domainsU, b.domains),
+        };
+        const nChanged = Object.values(ch).reduce((a, x) => a + x.length, 0);
+        const total = `전체: 주소 확실 ${l.addrs.length} · 불확실 ${l.addrsU.length} / 도메인 확실 ${l.domains.length} · 불확실 ${l.domainsU.length}`;
+        const head = newMails || nChanged
+          ? `✅ 스팸메일함에서 새로 본 메일 ${newMails}건 · 바뀐 항목 ${nChanged}개`
+          : `✅ 새로 배울 메일이 없었습니다 (스팸메일함은 6시간마다 자동으로 학습하고 있어서, 그 사이 새로 들어온 스팸이 없으면 바뀌는 것이 없습니다).`;
+        status(head + "<br><small>" + total + "</small>");
+        info.innerHTML = `<div class="dsc-relearn-result"><b>${head}</b><br><small>${total}</small>` +
+          Object.entries(ch).filter(([, v]) => v.length).map(([t, v]) =>
+            `<div><b>${esc(t)} ${v.length}</b>: ${v.slice(0, 30).map(esc).join(", ")}${v.length > 30 ? ` 외 ${v.length - 30}개` : ""}</div>`).join("") +
+          (nChanged ? `<small>아래 목록 칸은 [규칙 관리]를 닫았다 다시 열면 갱신됩니다.</small>` : "") + `</div>`;
+      } catch (e) { status("⚠️ " + errMsg(e)); info.textContent = "학습 실패: " + (e?.message || e); }
     };
     box.querySelector("#dsc-seenreset").onclick = async () => {
       if (!confirm("이 계정의 검사 기록을 지웁니다. 다음 자동 정리부터 최근 2주 메일을 처음부터 다시 검사합니다. 진행할까요?")) return;
