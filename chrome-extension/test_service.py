@@ -32,9 +32,11 @@ with contextlib.redirect_stdout(io.StringIO()):
  ok=T.Srv.login
  def bad(s,n,p): raise L.imaplib.IMAP4.error(b'denied')
  T.Srv.login=bad; assert B.run()=='login' and sc()['status']=='login'; T.Srv.login=ok                            # 거부되면 반복하지 않음
+ assert B.run()=='halted'; B.HALT().unlink()                                                                     # 감시 작업이 다시 켜도 로그인하지 않음 (v1.16.2)
  T.Srv.sizes['inbox']=10; T.Srv.seen_bug=True; T.Srv.writes=[]; assert B.run()=='seen' and T.Srv.writes; T.Srv.seen_bug=False
+ assert B.run()=='halted'; B.HALT().unlink()
  h=B.single(); assert B.run()=='already'; h.close()                                                              # 두 개가 동시에 돌지 않음
 assert '채점한 메일' in setup(['2'])
-n0=len(started); assert '다시 시작했습니다' in setup(['4']) and len(started)==n0+1; assert sc()['high']>=.98
+B.HALT().write_text('login'); n0=len(started); assert '다시 시작했습니다' in setup(['4']) and not B.HALT().exists() and len(started)==n0+1; assert sc()['high']>=.98
 o=setup(['3']); assert not B.CRED.exists() and not B.SCORES.exists() and reg['on'] is False and L.OUT.exists()
 print('test_service PASS')

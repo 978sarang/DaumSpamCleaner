@@ -13,6 +13,7 @@ DATA=Path(os.environ.get('LOCALAPPDATA') or Path.home())/'DaumSpamCleaner'
 CRED,STATE,MODEL,LOCK,STOP=(DATA/n for n in ('cred.bin','state.json','model.json','lock','stop'))
 SCORES=HERE/'body_scores.json'
 RUNKEY,RUNNAME=r'Software\Microsoft\Windows\CurrentVersion\Run','DaumSpamBodyCheck'
+TASK='DaumSpamBodyCheckWatch'   # 꺼져 있으면 10분 안에 다시 켜는 작업 스케줄러 항목 (v1.16.2)
 EVERY,DAYS,MAXMAIL=180,14,1000
 
 # ---------- 판정 모델: 제목·본문 단어의 로지스틱 회귀 ----------
@@ -132,6 +133,7 @@ def cycle(c,user,state,model):
   if r.get('f') and (r.get('m')!=model['sig'] or r.get('s') is None): r['s']=predict(model['w'],feat(r['subject'],r['f'])); r['m']=model['sig']
  return new
 def run(once=False):
+ if HALT().exists(): return 'halted'   # 로그인 거부 등으로 일부러 멈춘 상태 → 설정을 다시 할 때까지 켜지 않음
  lock=single()
  if not lock: return 'already'
  state=load(STATE,{}); state.setdefault('mails',{}); state.setdefault('boxes',['Inbox']); model={}; c=None; wait=EVERY
@@ -142,8 +144,8 @@ def run(once=False):
     model=get_model()
     if c is None: user,pw=load_cred(); c=L.connect(user,pw); del pw
     cycle(c,user,state,model); dump(STATE,state); write_scores(state,model,'ok'); wait=EVERY
-   except L.LoginRefused: write_scores(state,model,'login'); return 'login'      # 계속 두드리면 계정이 잠길 수 있어 멈춤
-   except L.SeenChanged: write_scores(state,model,'seen'); return 'seen'
+   except L.LoginRefused: write_scores(state,model,'login'); HALT().write_text('login'); return 'login'      # 계속 두드리면 계정이 잠길 수 있어 멈춤
+   except L.SeenChanged: write_scores(state,model,'seen'); HALT().write_text('seen'); return 'seen'
    except Exception as e:
     c=close(c); (DATA/'last_error.txt').write_text(f'{datetime.now():%Y-%m-%d %H:%M} {type(e).__name__}: {e}',encoding='utf-8')
     write_scores(state,model,'error'); wait=min(wait*2,1800)
@@ -158,7 +160,17 @@ def close(c):
  except Exception: pass
 
 # ---------- 설정 화면 ----------
+def HALT(): return DATA/'halted.txt'
+def watch(on):
+ """작업 스케줄러: 로그온 중 10분마다 실행. 이미 돌고 있으면 바로 끝남(중복 실행 방지 잠금)"""
+ try:
+  if on:
+   r=subprocess.run(['schtasks','/Create','/F','/SC','MINUTE','/MO','10','/TN',TASK,'/TR',f'"{pythonw()}" "{Path(__file__).resolve()}" run'],capture_output=True,text=True)
+   if r.returncode: print('  (감시 작업 등록 실패 — 로그인할 때만 자동 실행됩니다)',(r.stderr or r.stdout).strip()[:200])
+  else: subprocess.run(['schtasks','/Delete','/F','/TN',TASK],capture_output=True,text=True)
+ except OSError as e: print('  (작업 스케줄러를 쓸 수 없음:',e,')')
 def autostart(on):
+ watch(on)
  import winreg
  with winreg.CreateKey(winreg.HKEY_CURRENT_USER,RUNKEY) as k:
   if on: winreg.SetValueEx(k,RUNNAME,0,winreg.REG_SZ,f'"{pythonw()}" "{Path(__file__).resolve()}" run')
@@ -187,17 +199,21 @@ def setup():
   f=single(); live=f is None
   if f: f.close()
   print(f"\n실행 중: {'예' if live else '아니요 — 1번으로 다시 시작하세요'}\n마지막 검사: {datetime.fromtimestamp(j['at']/1000):%Y-%m-%d %H:%M} · 결과 {dict(ok='정상',login='로그인 거부 — 앱 비밀번호를 새로 만들어 1번으로 다시 설정하세요',seen='읽음 표시가 바뀌어 멈춤',error='연결 오류 — 자동으로 다시 시도합니다').get(j['status'],j['status'])}")
+  if HALT().exists(): print('멈춘 이유가 남아 있어 자동으로 다시 켜지지 않습니다 → 1번(로그인 거부) 또는 4번으로 다시 시작하세요.')
+  try: w=subprocess.run(['schtasks','/Query','/TN',TASK],capture_output=True,text=True).returncode==0
+  except OSError: w=False
+  print(f"꺼지면 10분 안에 다시 켜기: {'켜짐' if w else '꺼짐 — 4번으로 다시 시작하면 등록됩니다'}")
   print(f"채점한 메일: {len(j['rows'])}건 · 스팸과 비슷 {sum(r['s']>j['threshold'] for r in j['rows'])}건")
   if j['status']=='error' and (DATA/'last_error.txt').exists(): print('오류:',(DATA/'last_error.txt').read_text(encoding='utf-8'))
   return
  if not stop(): raise RuntimeError('실행 중인 검사를 멈추지 못했습니다. PC를 다시 시작한 뒤 시도하세요.')
  if mode==3:
   autostart(False)
-  for p in (CRED,STATE,MODEL,SCORES,DATA/'last_error.txt'): p.unlink(missing_ok=True)
+  for p in (CRED,STATE,MODEL,SCORES,DATA/'last_error.txt',HALT()): p.unlink(missing_ok=True)
   print('\n껐습니다. 저장한 비밀번호와 채점 기록을 지웠습니다. 학습 파일은 그대로 있습니다.'); return
  if mode==4:
   if not CRED.exists(): raise RuntimeError('저장된 설정이 없습니다. 1번으로 먼저 설정하세요.')
-  get_model(print); autostart(True); start(); print('\n새 버전으로 다시 시작했습니다. 이 창은 닫아도 됩니다.'); return
+  HALT().unlink(missing_ok=True); get_model(print); autostart(True); start(); print('\n새 버전으로 다시 시작했습니다. 이 창은 닫아도 됩니다.'); return
  m=get_model(print); print(f"  학습: 스팸 {m['spam']}건 · 정상 {m['ham']}건 → 처음 보는 스팸 {m['catch']:.0%} 포착 · 정상 오판 {m['false']:.1%}")
  user=input('\n다음 메일 아이디 (예: 978sarang): ').strip()
  if not user: raise RuntimeError('아이디를 입력하세요.')
@@ -213,7 +229,7 @@ def setup():
   print('  목록에 있는 번호를 입력하세요.')
  save_cred(user,pw); del pw
  st=load(STATE,{}); dump(STATE,dict(mails=st.get('mails',{}),boxes=[boxes[int(x)-1] for x in dict.fromkeys(xs)]))
- autostart(True); start()
+ HALT().unlink(missing_ok=True); autostart(True); start()
  print('\n시작했습니다. 이 창은 닫아도 됩니다. PC를 켜고 로그인하면 자동으로 다시 시작합니다.\n처음 검사는 몇 분 걸릴 수 있습니다. 스팸이 확실한 메일은 스팸메일함으로 옮기고, 애매한 메일은 [스팸 정리] → "확인 필요"에 올립니다.')
 if __name__=='__main__':
  DATA.mkdir(parents=True,exist_ok=True)
