@@ -72,6 +72,30 @@ ok(sf.stats.days["20261210"].userDaum === 1 && sf.stats.days["20261210"].daumFil
 const lr = call("learned", { st: s2 });
 ok(Array.isArray(lr.addrs) && Array.isArray(lr.domainsU), "glue learned");
 
+
+// v1.16.3: 보류 기관이라도 직접 스팸으로 2번 이상 옮긴 주소는 바로 스팸 (정리 폴더·보낸 사람·정상 처리는 제외)
+{
+  const R = C.rulesFromSaved({});
+  const st = {};
+  const sm = (id, a, why = "USER") => ({ id, folderId: "SPAM", whySpam: why, from: { addr: a, name: "공지" }, subject: "[교육] 모집 안내 " + id, recvTime: "20261215000000" });
+  C.learnScored(st, [sm("p1", "igsr2990@snu.ac.kr"), sm("p2", "igsr2990@snu.ac.kr"), sm("p3", "once@snu.ac.kr"),
+                     sm("p4", "colleague@snubh.org"), sm("p5", "colleague@snubh.org"), sm("p6", "filter@snu.ac.kr", "FILTER"), sm("p7", "filter@snu.ac.kr", "FILTER")], R);
+  C.learnScored(st, [sm("p1", "igsr2990@snu.ac.kr")], R);   // 같은 메일 다시 학습해도 두 번 세지 않음
+  const kept = new Set(["colleague@snubh.org"]);
+  const L = C.deriveLearned(st, kept, new Set());
+  const cls = C.makeClassifier(R, L, new Set());
+  const m = (a) => cls({ id: "x", subject: "[기타] 행사 안내", from: { addr: a, name: "공지" } });
+  ok(m("igsr2990@snu.ac.kr").cat === "spam", "보류 기관: 직접 2번 옮긴 주소 → 스팸 (" + m("igsr2990@snu.ac.kr").why + ")");
+  ok(m("once@snu.ac.kr").cat === "hold", "보류 기관: 1번만 옮긴 주소 → 보류");
+  ok(m("colleague@snubh.org").cat === "hold", "보류 기관: 정리 폴더에 둔 사람은 옮긴 적 있어도 보류");
+  ok(m("filter@snu.ac.kr").cat === "hold", "보류 기관: 다음 자체 필터가 옮긴 것은 세지 않음");
+  st.score = { "igsr2990@snu.ac.kr": { sp: 0, ok: 1 } };
+  const c2 = C.makeClassifier(R, C.deriveLearned(st, kept, new Set()), new Set());
+  ok(c2({ id: "y", subject: "[기타]", from: { addr: "igsr2990@snu.ac.kr", name: "공지" } }).cat !== "spam", "보류 기관: 정상 처리(되돌림)한 적 있으면 스팸으로 보내지 않음");
+  const mg = C.mergeAcct({ protect: { "a@snu.ac.kr": ["1"] } }, { protect: { "a@snu.ac.kr": ["2"], "b@snu.ac.kr": ["3"] } });
+  ok(mg.protect["a@snu.ac.kr"].length === 2 && mg.protect["b@snu.ac.kr"].length === 1, "백업 합치기: 직접 옮긴 기록도 합침");
+}
+
 // 버전: PC 확장프로그램과 휴대폰 앱은 같은 번호를 씀
 const extVer = JSON.parse(fs.readFileSync(path.join(root, "chrome-extension/manifest.json"), "utf8")).version;
 const appVer = (fs.readFileSync(path.join(root, "app/build.gradle.kts"), "utf8").match(/versionName = "([^"]+)"/) || [])[1];
