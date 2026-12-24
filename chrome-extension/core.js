@@ -150,6 +150,11 @@
       {
         // 보류 주소별 판단 점수 (보류 칸에서 옮김 = 스팸+1, 숨김 = 정상+1, 되돌림 = 정상+2)
         const sc = score[addr];
+        // v1.16.3: 다음 메일에서 직접 스팸메일함으로 옮긴 횟수(protectSpam) + 패널에서 옮긴 횟수(sc.sp)
+        //  정리 폴더에 둔 사람·메일을 보낸 적 있는 사람·정상으로 처리한 적 있는 주소는 제외
+        const nUser = (learned.protectSpam || {})[addr] || 0, nAll = nUser + (sc?.sp || 0);
+        if (nAll >= 2 && !(sc?.ok) && !keptAddr.has(addr) && !sentTo.has(addr))
+          return { cat: "spam", why: `보류 기관이지만 직접 스팸으로 옮긴 주소 (${nAll}회)` };
         if (sc) {
           if (sc.sp >= 3 && !sc.ok) return { cat: "spam", why: `보류 주소 — 스팸 처리 ${sc.sp}회 · 정상 0회` };
           if (sc.ok >= 2 && !sc.sp) return { cat: "clean", sure: true };
@@ -264,6 +269,11 @@
     statsSpamFolder(st, spamMails);
     for (const m of spamMails) {
       const a = lc(m.from?.addr), d = domainOf(a);
+      if (a && m.id && !moved.has(m.id) && domMatch(d, R.protectDomains) && m.whySpam !== "FILTER" && m.whySpam !== "CLEANER") {
+        st.protect = st.protect || {};
+        const L = (st.protect[a] = st.protect[a] || []);
+        if (!L.includes(m.id)) { L.push(m.id); if (L.length > 20) L.shift(); }
+      }
       if (!a || !m.id || ids.has(m.id)) continue;
       ids.add(m.id);
       if (moved.has(m.id)) continue;   // 확장프로그램이 옮긴 메일은 학습하지 않음 (KY님이 옮긴 것만)
@@ -304,7 +314,9 @@
       const sure = o.f === 1 ? true : o.f === -1 ? false : sureDom(o) && !goodRoots.has(d);   // 사용자가 고정한 값이 우선
       (sure ? domains : domainsU).push(d);
     }
-    return { addrs, addrsU, domains, domainsU, kept: [...kept], score: st.score || {}, subj: st.subj || [] };
+    const protectSpam = {};
+    for (const [a, L] of Object.entries(st.protect || {})) if (!kept.has(a) && !sentTo.has(a)) protectSpam[a] = (L || []).length;
+    return { addrs, addrsU, domains, domainsU, kept: [...kept], score: st.score || {}, subj: st.subj || [], protectSpam };
   }
 
   // ---------- 주소별 판단 점수 (v1.6.0) ----------
@@ -439,6 +451,10 @@
     const accO = normAcc({ acc: old.acc, ctx: old.ctx }), accC = normAcc({ acc: cur.acc, ctx: cur.ctx });
     o.acc = { addrs: mx(accO.addrs, accC.addrs), domains: mx(accO.domains, accC.domains) };
     o.score = mx(old.score, cur.score);
+    if (old.protect || cur.protect) {
+      o.protect = { ...(old.protect || {}) };
+      for (const [a, L] of Object.entries(cur.protect || {})) o.protect[a] = uniq(o.protect[a], L).slice(-20);
+    }
     if (old.stats || cur.stats) {
       const days = {};
       for (const src of [old.stats?.days || {}, cur.stats?.days || {}])
