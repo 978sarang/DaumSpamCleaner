@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Daum 메일 스팸 정리",
-  "version": "1.16.2",
+  "version": "1.16.3",
   "description": "즉시 검사 및 로컬 IMAP 본문 특징 학습",
   "permissions": [
     "storage",
