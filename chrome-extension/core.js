@@ -455,6 +455,7 @@
       o.protect = { ...(old.protect || {}) };
       for (const [a, L] of Object.entries(cur.protect || {})) o.protect[a] = uniq(o.protect[a], L).slice(-20);
     }
+    if (old.fixes || cur.fixes) { const seen = new Set(); o.fixes = [...(old.fixes || []), ...(cur.fixes || [])].filter((x) => { const k = x.id + x.to + x.t; if (seen.has(k)) return false; seen.add(k); return true; }).sort((x, y) => x.t - y.t).slice(-1000); }
     if (old.stats || cur.stats) {
       const days = {};
       for (const src of [old.stats?.days || {}, cur.stats?.days || {}])
@@ -550,12 +551,52 @@
     return { recent, all, from, first };
   }
 
+
+  // ---------- 판정 직접 고치기 (v1.16.4) ----------
+  // 최근 판정에서 KY님이 고친 판정은 보통 학습보다 무겁게 반영:
+  //  · 주소: 스팸/정상 주소 목록에 직접 넣음 (학습보다 우선) + 주소 점수 ±2 (패널에서 옮기기·숨기기는 ±1)
+  //  · 도메인: 스팸으로 고치면 도메인 학습에 스팸 2회분, 정상으로 고치면 그 도메인을 '확실'에서 '불확실'로 내림
+  //  st·R 을 직접 고치고 { st, R } 를 돌려줌
+  const FIX_W = 2;
+  function correctPure(st, R, m, to) {
+    const a = lc(m?.from?.addr), d = domainOf(a);
+    if (!a || !["spam", "ham"].includes(to)) return { st, R };
+    R.blockAddresses = R.blockAddresses.filter((x) => lc(x) !== a);
+    R.allowAddresses = R.allowAddresses.filter((x) => lc(x) !== a);
+    (to === "spam" ? R.blockAddresses : R.allowAddresses).push(a);
+    st.score = st.score || {};
+    const sc = (st.score[a] = st.score[a] || { sp: 0, ok: 0 });
+    const acc = normAcc(st);
+    st.forgot = st.forgot || { addrs: [], domains: [] };
+    const root = rootDomain(d);
+    const domOk = root && !domMatch(d, R.freeMailDomains || []) && !domMatch(d, R.addressOnlyDomains || []) &&
+      !domMatch(d, R.protectDomains || []) && !domMatch(d, R.trustedDomains || []);
+    if (to === "spam") {
+      sc.sp = (sc.sp || 0) + FIX_W; sc.ok = 0;
+      acc.addrs[a] = Object.assign(acc.addrs[a] || { n: 0, sp: 0 }, { f: 1 });
+      acc.addrs[a].n += FIX_W; acc.addrs[a].sp += FIX_W;
+      if (domOk) {
+        const D = (acc.domains[root] = acc.domains[root] || { n: 0, sp: 0, a: [] });
+        D.n += FIX_W; D.sp += FIX_W; D.a = D.a || []; if (!D.a.includes(a) && D.a.length < 5) D.a.push(a);
+        st.forgot.domains = (st.forgot.domains || []).filter((x) => x !== root);
+      }
+      st.forgot.addrs = (st.forgot.addrs || []).filter((x) => x !== a);
+    } else {
+      sc.ok = (sc.ok || 0) + FIX_W; sc.sp = 0;
+      if (acc.addrs[a]) acc.addrs[a].f = -1;
+      if (root && acc.domains[root]) acc.domains[root].f = -1;   // 정상 메일이 섞인 도메인 → 바로 스팸 대신 확인 필요
+      st.undone = uniq(st.undone, [m.id]).slice(-5000);
+    }
+    st.fixes = [...(st.fixes || []), { id: m.id, a, to, t: Date.now() }].slice(-1000);
+    return { st, R };
+  }
+
   G.DSC_CORE = {
     DEF, LIST_KEYS, rulesFromSaved, savedFromRules,
     lc, domainOf, domMatch, rootDomain, isKoreanName, normSubj, makeAcademic, makeCombo, makeClassifier, learnFromSpam,
     MAX_ACC, normAcc, learnScored, sureAddr, sureDom, deriveLearned, mailKey, planBodyScan,
     bumpScorePure, detectUndoPure, classifyRows, markSeenPure, rememberMovedPure, slim,
     STAT_KEYS, statsBump, statsJudged, statsSpamFolder, statsBackfillLog, statsSummary,
-    uniq, mergeAcct, mergeSaved, mergeItems,
+    uniq, mergeAcct, mergeSaved, mergeItems, FIX_W, correctPure,
   };
 })(typeof window !== "undefined" ? window : globalThis);

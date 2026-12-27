@@ -79,6 +79,12 @@ class Store(ctx: Context) {
 
     /** 최근 판정 (정상 포함, 최근 300통) — 빠지는 메일이 없는지 확인용 */
     fun recent(): JSONArray = arr("recent.json")
+    /** 최근 판정에서 직접 고친 결과 표시 (fix = spam/ham) */
+    @Synchronized fun markRecentFix(id: String, fix: String) {
+        val r = recent()
+        for (i in 0 until r.length()) { val o = r.getJSONObject(i); if (o.optJSONObject("m")?.optString("id") == id) o.put("fix", fix).put("fixT", System.currentTimeMillis()) }
+        write("recent.json", r.toString())
+    }
     @Synchronized fun addRecent(judged: JSONArray, how: String) {
         if (judged.length() == 0) return
         val now = System.currentTimeMillis(); val out = JSONArray()

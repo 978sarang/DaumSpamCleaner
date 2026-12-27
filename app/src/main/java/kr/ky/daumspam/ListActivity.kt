@@ -191,12 +191,35 @@ class ListActivity : Activity() {
         })
         if (rec.length() == 0) list.addView(TextView(this).apply { text = "아직 없음 (v1.3.0부터 기록)" })
         val f = SimpleDateFormat("M/d HH:mm", Locale.KOREA)
+        list.addView(TextView(this).apply {
+            textSize = 12f; setPadding(0, 0, 0, pad / 2); setTextColor(Color.parseColor("#028090"))
+            text = "판정이 틀렸으면 [스팸으로] / [정상으로]를 누르세요. 메일을 옮기고, 그 주소는 다음부터 바로 그렇게 판정합니다 (보통 학습보다 2배 무겁게 반영)."
+        })
         for (k in 0 until rec.length()) {
             val i = rec.getJSONObject(k)
-            list.addView(mailView(i, "\n판정: ${label[i.optString("cat")] ?: i.optString("cat")} · ${f.format(Date(i.optLong("t")))} ${i.optString("how")}"))
+            val fix = i.optString("fix"); val now = fix.ifEmpty { i.optString("cat") }
+            val fixTxt = if (fix.isEmpty()) "" else "  →  직접 고침: ${if (fix == "spam") "스팸" else "정상"}"
+            list.addView(mailView(i, "\n판정: ${label[i.optString("cat")] ?: i.optString("cat")} · ${f.format(Date(i.optLong("t")))} ${i.optString("how")}$fixTxt"))
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(pad / 2, 0, 0, pad / 3) }
+            if (now != "spam") row.addView(btn("스팸으로", "#c0392b") { confirmFix(i, "spam") })
+            if (now == "spam" || now == "ask" || now == "hold") row.addView(btn("정상으로", "#028090") { confirmFix(i, "ham") })
+            if (row.childCount > 0) list.addView(row)
             list.addView(View(this).apply { setBackgroundColor(Color.LTGRAY) }, LinearLayout.LayoutParams(MATCH_PARENT, 1))
         }
         selInfo.text = ""
+    }
+
+    private fun confirmFix(i: JSONObject, to: String) {
+        val m = i.getJSONObject("m"); val addr = m.optJSONObject("from")?.optString("addr").orEmpty()
+        val now = i.optString("fix").ifEmpty { i.optString("cat") }
+        val msg = if (to == "spam") "스팸메일함으로 옮기고, $addr 에서 오는 메일은 앞으로 바로 스팸으로 보냅니다."
+            else (if (now == "spam") "받은메일함으로 되돌리고, " else "") + "$addr 에서 오는 메일은 앞으로 정상으로 판정합니다."
+        AlertDialog.Builder(this).setMessage(msg)
+            .setPositiveButton(if (to == "spam") "스팸으로" else "정상으로") { _, _ ->
+                bg({ Cleaner(this).correct(i, to) }) {
+                    Toast.makeText(this, if (to == "spam") "스팸으로 고쳤습니다" else "정상으로 고쳤습니다", Toast.LENGTH_SHORT).show(); render()
+                }
+            }.setNegativeButton("취소", null).show()
     }
 
     private fun renderLog() {

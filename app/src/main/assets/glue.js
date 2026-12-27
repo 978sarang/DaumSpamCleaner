@@ -41,6 +41,12 @@
 
     markSeen: ({ st, mails, patch }) => C.markSeenPure(st, mails || [], patch),
     moved: ({ st, ids }) => C.rememberMovedPure(st, ids || []),
+    // 최근 판정에서 직접 고침 (v1.16.4) → 규칙·학습 둘 다 갱신
+    correct: ({ saved, st, m, to }) => {
+      const R = C.rulesFromSaved(saved);
+      C.correctPure(st, R, m, to);
+      return { st, saved: C.savedFromRules(R) };
+    },
     bump: ({ st, rows, field, by }) => C.bumpScorePure(st, rows || [], field, by || 1),
 
     // '확인 필요'에서 고른 결과 → 스팸/정상 주소로 기억

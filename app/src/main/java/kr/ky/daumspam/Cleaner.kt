@@ -179,6 +179,26 @@ class Cleaner(context: Context) {
         store.setSaved(saved)
     }
 
+    /** 최근 판정에서 직접 고침 (v1.16.4): 메일을 옮기고, 보통 학습보다 무겁게(점수 ±2, 주소 목록 직접 등록) 반영 */
+    fun correct(item: JSONObject, to: String) = synchronized(LOCK) {
+        val account = account()
+        val m = item.getJSONObject("m"); val id = m.optString("id")
+        val now = item.optString("fix").ifEmpty { item.optString("cat") }
+        if (to == "spam") {
+            DaumApi.moveTo(listOf(id), "SPAM")
+            store.addLog(listOf(JSONObject().put("why", "직접 고침: ${label(now)} → 스팸").put("m", m)), "고침(폰)")
+            stat(account, "userPanel", 1)
+        } else {
+            if (now == "spam") DaumApi.moveTo(listOf(id), "INBOX")   // 프로그램이 스팸메일함으로 옮긴 메일 → 받은메일함으로 되돌림
+            stat(account, "userOk", 1)
+        }
+        val r = js.obj("correct", "saved" to store.saved(), "st" to store.acct(account), "m" to m, "to" to to)
+        store.saveAcct(account, r.getJSONObject("st")); store.setSaved(r.getJSONObject("saved"))
+        store.dropPending(listOf(id))
+        store.markRecentFix(id, to)
+    }
+    private fun label(c: String) = mapOf("spam" to "스팸", "ask" to "확인 필요", "hold" to "보류", "clean" to "정상", "ham" to "정상")[c] ?: c
+
     /** 선택 메일 → 스팸메일함 (확인 필요에서 옮긴 주소는 스팸 주소로, 모든 주소 점수 스팸 +1) */
     fun moveSelected(items: List<JSONObject>) = synchronized(LOCK) {
         val account = account()

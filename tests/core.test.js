@@ -96,6 +96,33 @@ ok(Array.isArray(lr.addrs) && Array.isArray(lr.domainsU), "glue learned");
   ok(mg.protect["a@snu.ac.kr"].length === 2 && mg.protect["b@snu.ac.kr"].length === 1, "백업 합치기: 직접 옮긴 기록도 합침");
 }
 
+// v1.16.4: 최근 판정에서 직접 고침 → 주소 목록·점수·학습에 무겁게 반영
+{
+  const R = C.rulesFromSaved({});
+  const st = {};
+  const L0 = () => C.deriveLearned(st, new Set(), new Set());
+  const cls = () => C.makeClassifier(R, L0(), new Set());
+  const ad = { id: "f1", subject: "Quarterly update", from: { addr: "news@vendor-mail.com", name: "Vendor" } };
+  ok(cls()(ad).cat !== "spam", "고치기 전: 업체 메일은 스팸 아님");
+  C.correctPure(st, R, ad, "spam");
+  ok(cls()(ad).cat === "spam" && R.blockAddresses.includes("news@vendor-mail.com"), "스팸으로 고침 → 그 주소는 바로 스팸");
+  ok(st.score["news@vendor-mail.com"].sp === C.FIX_W, "스팸으로 고침 → 점수 +" + C.FIX_W + " (보통의 2배)");
+  ok(L0().domains.includes("vendor-mail.com"), "스팸으로 고침 → 도메인도 '확실'로 학습");
+  const other = { id: "f2", subject: "Hello", from: { addr: "sales@vendor-mail.com", name: "Vendor" } };
+  ok(cls()(other).cat === "spam", "같은 도메인의 다른 주소도 스팸");
+  C.correctPure(st, R, other, "ham");
+  ok(cls()(other).cat === "clean" && !R.blockAddresses.includes("sales@vendor-mail.com"), "정상으로 고침 → 그 주소는 정상");
+  ok(!L0().domains.includes("vendor-mail.com") && L0().domainsU.includes("vendor-mail.com"), "정상으로 고침 → 도메인은 '불확실'로 내려감");
+  ok(cls()(ad).cat === "spam", "먼저 스팸으로 고친 주소는 그대로 스팸");
+  const snu = { id: "f3", subject: "[기타] 안내", from: { addr: "notice@snu.ac.kr", name: "공지" } };
+  C.correctPure(st, R, snu, "spam");
+  ok(cls()(snu).cat === "spam" && !L0().domains.includes("snu.ac.kr"), "보류 기관 주소를 스팸으로 고침 → 그 주소만 스팸, 기관 도메인은 막지 않음");
+  ok((st.fixes || []).length === 3, "고친 기록 3건");
+  // 앱 glue
+  const g = call("correct", { saved: {}, st: {}, m: ad, to: "spam" });
+  ok(g.saved && g.st.score["news@vendor-mail.com"].sp === C.FIX_W, "glue correct");
+}
+
 // 버전: PC 확장프로그램과 휴대폰 앱은 같은 번호를 씀
 const extVer = JSON.parse(fs.readFileSync(path.join(root, "chrome-extension/manifest.json"), "utf8")).version;
 const appVer = (fs.readFileSync(path.join(root, "app/build.gradle.kts"), "utf8").match(/versionName = "([^"]+)"/) || [])[1];

@@ -87,10 +87,13 @@ object DaumApi {
     }
 
     /** 스팸메일함으로 이동 (v1.2.0부터, 이전에는 휴지통). 웹과 같은 /v2/mails/modify 사용 */
-    fun moveToSpam(ids: List<String>) {
+    fun moveToSpam(ids: List<String>) = moveTo(ids, "SPAM")
+
+    /** 메일을 다른 메일함으로 (SPAM, INBOX 등) — 같은 API, 메일 ID는 그대로 */
+    fun moveTo(ids: List<String>, folder: String) {
         for (chunk in ids.chunked(50)) {
             val idsJson = JSONArray(chunk).toString()
-            val form = "mailIds=" + URLEncoder.encode(idsJson, "UTF-8") + "&moveToFolderId=SPAM"
+            val form = "mailIds=" + URLEncoder.encode(idsJson, "UTF-8") + "&moveToFolderId=" + URLEncoder.encode(folder, "UTF-8")
             var c = open("/v2/mails/modify", "POST")
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
@@ -101,11 +104,11 @@ object DaumApi {
                 c = open("/v2/mails/modify", "POST")
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
-                val body = JSONObject().put("mailIds", idsJson).put("moveToFolderId", "SPAM").toString()
+                val body = JSONObject().put("mailIds", idsJson).put("moveToFolderId", folder).toString()
                 c.outputStream.use { it.write(body.toByteArray()) }
                 code = c.responseCode
                 if (code == 401 || code in 300..399) throw LoginRequiredException()
-                if (code !in 200..299) throw Exception("스팸메일함 이동 실패 (HTTP $code)")
+                if (code !in 200..299) throw Exception((if (folder == "SPAM") "스팸메일함" else "받은메일함") + " 이동 실패 (HTTP $code)")
             }
         }
     }
