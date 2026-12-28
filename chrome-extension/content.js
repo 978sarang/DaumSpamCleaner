@@ -131,10 +131,12 @@
   }
   // 스팸 판정 메일은 스팸메일함으로 이동 (v1.5.0, 이전에는 휴지통)
   const DEST = "SPAM";
-  async function moveToSpam(ids) {
+  async function moveToSpam(ids) { return moveTo(ids, DEST); }
+  // 다른 메일함으로 옮기기 (v1.16.4: 직접 고침에서 받은메일함으로 되돌릴 때 INBOX)
+  async function moveTo(ids, folder) {
     for (let i = 0; i < ids.length; i += 50) {
       const chunk = ids.slice(i, i + 50);
-      const payload = { mailIds: JSON.stringify(chunk), moveToFolderId: DEST };
+      const payload = { mailIds: JSON.stringify(chunk), moveToFolderId: folder };
       let r = await fetch(API + "/v2/mails/modify", {
         method: "POST", credentials: "include",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -147,7 +149,7 @@
           body: JSON.stringify(payload),
         });
       }
-      if (!r.ok) throw new Error(`스팸메일함 이동 실패 (HTTP ${r.status})`);
+      if (!r.ok) throw new Error(`${folder === "SPAM" ? "스팸메일함" : "받은메일함"} 이동 실패 (HTTP ${r.status})`);
     }
   }
 
@@ -591,10 +593,17 @@
       const rec = (await store.get("dsc_recent")) || [];
       const label = { spam: "스팸", ask: "확인 필요", hold: "보류", clean: "정상" };
       const count = (c) => rec.filter((x) => x.cat === c).length;
-      $("#dsc-list").innerHTML = `<div class="dsc-desc">${desc}<br>스팸 ${count("spam")} · 확인 필요 ${count("ask")} · 보류 ${count("hold")} · 정상 ${count("clean")}</div>` + (rec.length ? rec.map((x) =>
-        `<div class="dsc-row"><span class="dsc-when">${new Date(x.t).toLocaleString()}<small>${esc(x.how)} · <b class="dsc-c-${esc(x.cat)}">${esc(label[x.cat] || x.cat)}</b></small></span>
+      $("#dsc-list").innerHTML = `<div class="dsc-desc">${desc}<br>스팸 ${count("spam")} · 확인 필요 ${count("ask")} · 보류 ${count("hold")} · 정상 ${count("clean")}` +
+        `<br><b style="color:#028090">판정이 틀렸으면 [스팸으로] / [정상으로]를 누르세요. 메일을 옮기고, 그 주소는 다음부터 바로 그렇게 판정합니다 (보통 학습보다 2배 무겁게 반영).</b></div>` + (rec.length ? rec.map((x, i) => {
+        const now = x.fix || x.cat;
+        const fixTxt = x.fix ? ` → <b class="dsc-c-${x.fix === "spam" ? "spam" : "clean"}">직접 고침: ${x.fix === "spam" ? "스팸" : "정상"}</b>` : "";
+        const bt = (now !== "spam" ? `<button class="dsc-fix" data-i="${i}" data-to="spam" style="color:#c0392b">스팸으로</button>` : "") +
+          (["spam", "ask", "hold"].includes(now) ? `<button class="dsc-fix" data-i="${i}" data-to="ham" style="color:#028090">정상으로</button>` : "");
+        return `<div class="dsc-row"><span class="dsc-when">${new Date(x.t).toLocaleString()}<small>${esc(x.how)} · <b class="dsc-c-${esc(x.cat)}">${esc(label[x.cat] || x.cat)}</b>${fixTxt}</small></span>
          <span class="dsc-from">${esc(x.m.from?.name || x.m.from?.addr)}<small>${esc(x.m.from?.addr)}</small></span>
-         <span class="dsc-subj">${esc(x.m.subject)}</span><span class="dsc-why">${esc(x.why)}</span></div>`).join("") : `<div class="dsc-empty">아직 없음 (v1.9.0부터 기록)</div>`);
+         <span class="dsc-subj">${esc(x.m.subject)}</span><span class="dsc-why">${esc(x.why)}<br>${bt}</span></div>`;
+      }).join("") : `<div class="dsc-empty">아직 없음 (v1.9.0부터 기록)</div>`);
+      $("#dsc-list").querySelectorAll(".dsc-fix").forEach((b) => (b.onclick = () => fixVerdict(rec[+b.dataset.i], b.dataset.to)));
       updateSel();
       return;
     }
@@ -648,6 +657,36 @@
     (a === "spam" ? R.blockAddresses : R.allowAddresses).push(addr);
     await saveRules(R);
   }
+  // 최근 판정에서 직접 고침 (v1.16.4, 휴대폰 앱과 같은 동작·같은 학습: core.js correctPure)
+  async function fixVerdict(x, to) {
+    if (!x?.m?.id) return;
+    const m = x.m, addr = lc(m.from?.addr), now = x.fix || x.cat;
+    const msg = to === "spam" ? `스팸메일함으로 옮기고, ${addr} 에서 오는 메일은 앞으로 바로 스팸으로 보냅니다.`
+      : (now === "spam" ? "받은메일함으로 되돌리고, " : "") + `${addr} 에서 오는 메일은 앞으로 정상으로 판정합니다.`;
+    if (!confirm(msg + "\n진행할까요?")) return;
+    try {
+      if (to === "spam") {
+        await moveToSpam([m.id]);
+        await addLog([{ m, why: `직접 고침: ${({ spam: "스팸", ask: "확인 필요", hold: "보류", clean: "정상", ham: "정상" })[now] || now} → 스팸` }], "고침");
+        await stat((st) => statsBump(st, "userPanel", 1));
+      } else {
+        if (now === "spam") await moveTo([m.id], "INBOX");     // 프로그램이 스팸메일함으로 옮긴 메일 → 받은메일함
+        await stat((st) => statsBump(st, "userOk", 1));
+      }
+      const st = await getSt(), R = await loadRules();
+      window.DSC_CORE.correctPure(st, R, m, to);
+      await setSt(st); await saveRules(R);
+      try { await addAIFeedback(m, to === "spam" ? "spam" : "ham", "user"); } catch {}
+      await dropPending([m.id]);
+      state.rows = state.rows.filter((r) => r.m.id !== m.id);
+      const rec = (await store.get("dsc_recent")) || [];
+      for (const r of rec) if (r.m?.id === m.id) { r.fix = to; r.fixT = Date.now(); }
+      await store.set("dsc_recent", rec);
+      status(`✅ ${to === "spam" ? "스팸으로" : "정상으로"} 고쳤습니다: ${esc(addr)}`);
+      render();
+    } catch (e) { status("⚠️ " + errMsg(e)); }
+  }
+
   async function dropPending(ids) {
     const s = new Set(ids);
     await store.set("dsc_pending", ((await store.get("dsc_pending")) || []).filter((x) => !s.has(x.m.id)));
